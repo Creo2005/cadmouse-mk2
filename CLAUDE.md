@@ -55,6 +55,31 @@
 - The firmware is a heavily diverged rework of upstream `maximweb/cad-mouse-mk2`: port upstream
   PRs by hand, never merge. Already ported: PR #6 (no fixed HID report interval, 1 ms poll) and
   PR #7 (EKF without backward solve) – they fixed the "discrete"/steppy motion.
+- **GitHub**: https://github.com/Creo2005/cadmouse-mk2 (public, CC BY-NC-SA 4.0 from maximweb). Actions
+  (`.github/workflows/build.yml`) builds RP2350, RP2350_nodisplay, RP2040 on every push and runs the
+  unit tests; a `v*` tag publishes a release with the .uf2 files. The round LCD env is commented out
+  there as well. STEP models live in `cad/`.
+- **Firmware version** comes from git: `tools/git_version.py` (pre-script) defines `FIRMWARE_VERSION`
+  from `git describe` (`MK2-v1.1`, `MK2-v1.1+3` = 3 commits after the tag, `*` = uncommitted edits);
+  config.h only has a fallback for builds outside git. Release = push a `vX.Y` tag.
+- **Unit tests** (`pio test -e native`, `firmware/test/test_filter`): dipole model (all axes react,
+  analytic translation Jacobian vs central difference), EKF converges to a static pose from the
+  model's own readings (error ~1e-6 mm), NaN readings rejected, normalization deadzone/range. Built
+  on the PC with a stub `firmware/test/stubs/Arduino.h`; only `lib/filter` is compiled there.
+- **Watchdog** (`src/watchdog.*`, `WATCHDOG_TIMEOUT_MS` 2000, 0 = off): started at the end of setup(),
+  fed at the top of loop() only while `CoreMailbox::core1Responsive()` (core 1 took a sample within
+  `WATCHDOG_CORE1_STALL_MS`, or is sleeping / has nothing to do). Paused around the calibration fit,
+  the serial firmware update (re-armed in `fail()`) and the menu reboot. `#STATE` prints
+  `wdt_reboot=1` after a watchdog reset (`watchdog_enable_caused_reboot()`, not set by rp2040.reboot()).
+- **Core 1 waits with WFE** (`CoreMailbox::waitForWork()`) instead of spinning when there is no new
+  sample; `publishRaw`, `setCore1Sleeping` and `requestFilterReset` send SEV.
+- **OLED bus**: `OledDisplay` uses its own U8g2 byte callback on `g_oled_wire` (RP2350: Wire = i2c0;
+  RP2040: Wire1 = i2c0, because there Wire = i2c1 is the sensor bus – the stock U8g2 HW_I2C driver
+  re-routed the sensors' Wire to D6/D7). Clock `OLED_I2C_CLOCK` = 1 MHz (was 400 kHz; a page took
+  ~2.4 ms, now ~1.2 ms). Not yet confirmed on the user's module: if the picture is garbled, 400000.
+- main.cpp split so far: `watchdog.*`, `fs_migration.*`, `usb_dfu.cpp` (the EnterDFU wrap),
+  `lite_profiler.*`. The menu/settings code is still in main.cpp (one anonymous namespace, tightly
+  coupled to the loop) – split it when the round display back-end is written.
 
 ## Mechanics: knob spring v3 (in use)
 

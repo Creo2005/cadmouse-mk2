@@ -4,6 +4,7 @@ namespace CoreMailbox {
     namespace {
 
         volatile uint32_t g_raw_sequence = 0;
+        volatile uint32_t g_raw_consumed = 0; // last raw sequence Core 1 took
         volatile uint32_t g_filtered_sequence = 0;
         volatile uint32_t g_core1_sleeping = 0;
         volatile uint32_t g_filter_reset_requests = 0;
@@ -32,6 +33,7 @@ namespace CoreMailbox {
     {
         g_core1_sleeping = sleeping ? 1u : 0u;
         __dmb();
+        __sev(); // wake Core 1 if it waits in waitForWork()
     }
 
     bool core1Sleeping()
@@ -45,6 +47,7 @@ namespace CoreMailbox {
         __dmb();
         g_filter_reset_requests = g_filter_reset_requests + 1u;
         __dmb();
+        __sev();
     }
 
     bool consumeFilterResetRequest()
@@ -71,6 +74,7 @@ namespace CoreMailbox {
 
         __dmb();
         g_raw_sequence = sequence + 2u;
+        __sev(); // wake Core 1 (waitForWork)
     }
 
     bool consumeRaw(uint32_t& last_sequence, RawSensorData& data)
@@ -97,7 +101,35 @@ namespace CoreMailbox {
         }
 
         last_sequence = second_sequence;
+        g_raw_consumed = second_sequence;
         return true;
+    }
+
+    bool core1Responsive(uint32_t now_ms, uint32_t stall_ms)
+    {
+        // Healthy while Core 1 keeps taking samples (it may always be one behind at 1 kHz)
+        // or has nothing to do. Stalled = a sample waits and Core 1 made no progress.
+        static uint32_t backlog_since_ms = 0; // 0 = no stall in progress
+        static uint32_t last_consumed = 0;
+        const uint32_t published = g_raw_sequence;
+        const uint32_t consumed = g_raw_consumed;
+        if (g_core1_sleeping != 0u || (published & 1u) || published == consumed || consumed != last_consumed) {
+            last_consumed = consumed;
+            backlog_since_ms = 0;
+            return true;
+        }
+        if (backlog_since_ms == 0) {
+            backlog_since_ms = now_ms | 1u;
+            return true;
+        }
+        return now_ms - backlog_since_ms < stall_ms;
+    }
+
+    void waitForWork()
+    {
+        // WFE returns at once if an event (SEV from Core 0) arrived since the last call,
+        // so a sample published just before this is never missed.
+        __wfe();
     }
 
     void publishFiltered(const float (&state)[12], float dt)

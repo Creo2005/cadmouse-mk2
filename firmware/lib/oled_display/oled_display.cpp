@@ -6,11 +6,49 @@
 #include <Wire.h>
 
 namespace {
-#if OLED_CONTROLLER == 2
-    U8G2_SH1106_128X64_NONAME_F_HW_I2C g_u8g2(U8G2_R0, U8X8_PIN_NONE);
+    // The OLED has its own I2C bus on D6/D7 (GPIO0/GPIO1 = I2C0). The Arduino object for
+    // I2C0 differs per board: XIAO RP2350 Wire = i2c0 (sensors on Wire1 = i2c1), XIAO RP2040
+    // Wire = i2c1 (the sensors' bus!) and Wire1 = i2c0. U8g2's stock HW_I2C driver is
+    // hard-wired to Wire, which on the RP2040 re-routed the sensor bus to the OLED pins.
+#ifdef BOARD_RP2040
+    TwoWire& g_oled_wire = Wire1;
 #else
-    U8G2_SSD1306_128X64_NONAME_F_HW_I2C g_u8g2(U8G2_R0, U8X8_PIN_NONE);
+    TwoWire& g_oled_wire = Wire;
 #endif
+
+    // U8x8 byte callback like u8x8_byte_arduino_hw_i2c, but on g_oled_wire.
+    // The bus itself is started in OledDisplay::begin().
+    uint8_t oled_byte_i2c(u8x8_t* u8x8, uint8_t msg, uint8_t arg_int, void* arg_ptr)
+    {
+        switch (msg) {
+            case U8X8_MSG_BYTE_SEND: g_oled_wire.write(static_cast<const uint8_t*>(arg_ptr), arg_int); break;
+            case U8X8_MSG_BYTE_INIT:
+            case U8X8_MSG_BYTE_SET_DC: break;
+            case U8X8_MSG_BYTE_START_TRANSFER:
+                if (u8x8->bus_clock == 0) {
+                    u8x8->bus_clock = OLED_I2C_CLOCK;
+                }
+                g_oled_wire.setClock(u8x8->bus_clock);
+                g_oled_wire.beginTransmission(u8x8_GetI2CAddress(u8x8) >> 1);
+                break;
+            case U8X8_MSG_BYTE_END_TRANSFER: g_oled_wire.endTransmission(); break;
+            default: return 0;
+        }
+        return 1;
+    }
+
+    class OledU8G2 : public U8G2 {
+    public:
+        OledU8G2()
+        {
+#if OLED_CONTROLLER == 2
+            u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0, oled_byte_i2c, u8x8_gpio_and_delay_arduino);
+#else
+            u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, oled_byte_i2c, u8x8_gpio_and_delay_arduino);
+#endif
+        }
+    };
+    OledU8G2 g_u8g2;
 
     // Fonts with Latin + Cyrillic (incl. Ukrainian і ї є)
     const uint8_t* const kFontSmall = u8g2_font_6x12_t_cyrillic;  // lists, headers
@@ -19,8 +57,8 @@ namespace {
 
     bool probe(uint8_t address)
     {
-        Wire.beginTransmission(address);
-        return Wire.endTransmission() == 0;
+        g_oled_wire.beginTransmission(address);
+        return g_oled_wire.endTransmission() == 0;
     }
 
     const char* status_text(OledDisplay::Status status, uint8_t lang)
@@ -51,7 +89,7 @@ namespace {
 #endif
     constexpr int kAnimBottom = 63;
     constexpr float kCubeExtent = 2.06f; // max projected corner offset per unit of cube size
-    constexpr uint32_t kAnimFrameMs = 33;      // ~30 fps (one frame = ~25 ms of I2C at 400 kHz)
+    constexpr uint32_t kAnimFrameMs = 33;      // ~30 fps (one frame = ~25 ms of I2C at 400 kHz, ~10 ms at 1 MHz)
     constexpr uint32_t kZoomEnd = 700;         // cube grows in the center
     constexpr uint32_t kMoveStart = 1300;      // cube moves to the left...
     constexpr uint32_t kMoveEnd = 2000;        // ...and shrinks
@@ -473,11 +511,11 @@ void OledDisplay::drawBootFrame(uint32_t t)
 void OledDisplay::begin()
 {
     // D6/D7 = GPIO0/GPIO1 = I2C0 SDA/SCL
-    Wire.setSDA(OLED_PIN_SDA);
-    Wire.setSCL(OLED_PIN_SCL);
-    Wire.setTimeout(5);
-    Wire.begin();
-    Wire.setClock(400000);
+    g_oled_wire.setSDA(OLED_PIN_SDA);
+    g_oled_wire.setSCL(OLED_PIN_SCL);
+    g_oled_wire.setTimeout(5);
+    g_oled_wire.begin();
+    g_oled_wire.setClock(OLED_I2C_CLOCK);
 
     if (probe(0x3C)) {
         m_address = 0x3C;
@@ -491,7 +529,7 @@ void OledDisplay::begin()
     }
 
     g_u8g2.setI2CAddress(m_address << 1);
-    g_u8g2.setBusClock(400000);
+    g_u8g2.setBusClock(OLED_I2C_CLOCK);
     g_u8g2.begin();
     g_u8g2.enableUTF8Print();
     g_u8g2.setContrast(m_contrast);
@@ -1008,7 +1046,7 @@ void OledDisplay::update(Status status, uint8_t mode, float gain)
             if (!dim && m_saver_active) {
                 m_saver_active = false;
                 m_drawn = false; // back to the home screen
-                g_u8g2.setBusClock(400000);
+                g_u8g2.setBusClock(OLED_I2C_CLOCK);
             }
         }
         if (status == Status::RUNNING && !m_crt_on_active && !m_bar_anim_active && !m_slide_out_active && now - m_shift_ms >= OLED_BURNIN_SHIFT_MS) {
@@ -1043,7 +1081,7 @@ void OledDisplay::update(Status status, uint8_t mode, float gain)
     if (m_saver_active) {
         m_saver_active = false;
         m_drawn = false;
-        g_u8g2.setBusClock(400000);
+        g_u8g2.setBusClock(OLED_I2C_CLOCK);
     }
 
     // Message box over the home screen

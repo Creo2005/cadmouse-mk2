@@ -23,6 +23,10 @@
 #include "state_machine.h"
 
 #include <LittleFS.h>
+#include "fs_migration.h"
+#include "lite_profiler.h"
+#include "watchdog.h"
+#include "hardware/watchdog.h"
 
 #if DEBUG_MAIN_SERIAL
 #include "helpers.h"
@@ -135,6 +139,7 @@ bool g_precision_on = false;
 float g_precision_factor = 1.0f; // 1 when off
 // Blink the current mode once normal operation starts (power-up, wake from sleep)
 bool g_show_mode_pending = true;
+
 
 namespace {
     constexpr const char* kSensitivityFile = "/sensitivity.bin";
@@ -1030,6 +1035,7 @@ namespace {
         (void)uk;
         usage::save();
         ledController.off();
+        wdt::pause();
         delay(400); // let the message be seen
         if (to_bootloader) {
             tud_disconnect(); // clean unplug first: some hubs fail the bootloader's enumeration otherwise
@@ -1062,6 +1068,7 @@ namespace {
 
         void fail(const char* why)
         {
+            wdt::start();
             Serial.print("#ERR ");
             Serial.print(why);
             Serial.print(" ");
@@ -1076,6 +1083,7 @@ namespace {
 
         void run(uint32_t size, const char* md5)
         {
+            wdt::pause(); // the transfer blocks the loop; a failed update resumes in fail()
             if (!Update.begin(size)) {
                 fail("begin");
                 return;
@@ -1187,9 +1195,9 @@ namespace {
                         // Diagnostics: state, sensor read status (0 = ok, bit n = sensor n+1 failed), RAM
                         float raw[9];
                         const uint8_t st = hallController.read(raw);
-                        Serial.printf("#STATE %s sensors=%u heap=%d uptime=%lus fault=%lu shown=%d oled=%d\r\n", stateMachine.get_state_name().c_str(),
+                        Serial.printf("#STATE %s sensors=%u heap=%d uptime=%lus fault=%lu shown=%d oled=%d wdt_reboot=%d\r\n", stateMachine.get_state_name().c_str(),
                                       static_cast<unsigned>(st), rp2040.getFreeHeap(), static_cast<unsigned long>(millis() / 1000),
-                                      static_cast<unsigned long>(g_sensor_fault_since_ms), g_sensor_fault_shown ? 1 : 0, g_dbg_oled_status);
+                                      static_cast<unsigned long>(g_sensor_fault_since_ms), g_sensor_fault_shown ? 1 : 0, g_dbg_oled_status, wdt::g_caused_reboot ? 1 : 0);
                     }
                     else if (strcasecmp(cmd, "FILES") == 0) {
                         // Diagnostics: stored files and filesystem usage
@@ -1879,7 +1887,7 @@ namespace {
                 diag_draw();
                 return;
             }
-            if (now - g_menu.center_drawn_ms >= 30) { // ~30 fps (a full frame takes ~23 ms at 400 kHz)
+            if (now - g_menu.center_drawn_ms >= 30) { // ~30 fps (a full frame takes ~23 ms at 400 kHz, ~10 ms at 1 MHz)
                 g_menu.center_drawn_ms = now;
                 center_draw();
             }
@@ -2089,154 +2097,8 @@ namespace {
     }
 }
 
-#if defined(ENABLE_PERFORMANCE_PROFILING) && (PERFORMANCE_PROFILING_LEVEL == 1)
-namespace {
-    uint32_t g_lite_last_filtered_arrival_us = 0;
-    uint64_t g_lite_sum_interval_us = 0;
-    uint32_t g_lite_interval_count = 0;
-    uint32_t g_lite_min_interval_us = 0;
-    uint32_t g_lite_max_interval_us = 0;
-    uint32_t g_lite_last_print_ms = 0;
 
-    void lite_profiler_on_new_filtered_value(uint32_t now_ms)
-    {
-        const uint32_t now_us = micros();
 
-        if (g_lite_last_filtered_arrival_us != 0) {
-            const uint32_t dt_us = now_us - g_lite_last_filtered_arrival_us;
-            g_lite_sum_interval_us += dt_us;
-            g_lite_interval_count += 1;
-
-            if (g_lite_min_interval_us == 0 || dt_us < g_lite_min_interval_us) {
-                g_lite_min_interval_us = dt_us;
-            }
-            if (dt_us > g_lite_max_interval_us) {
-                g_lite_max_interval_us = dt_us;
-            }
-        }
-        g_lite_last_filtered_arrival_us = now_us;
-
-        if (g_lite_last_print_ms == 0) {
-            g_lite_last_print_ms = now_ms;
-            return;
-        }
-
-        if ((now_ms - g_lite_last_print_ms) < PERFORMANCE_PRINT_INTERVAL_MS) {
-            return;
-        }
-
-        g_lite_last_print_ms = now_ms;
-        if (g_lite_interval_count == 0) {
-            return;
-        }
-
-        const float avg_interval_us = static_cast<float>(g_lite_sum_interval_us) / static_cast<float>(g_lite_interval_count);
-        const float avg_hz = 1000000.0f / avg_interval_us;
-
-        Serial.println("[PERFORMANCE][light]");
-        Serial.print("  filtered_interval_avg_us: ");
-        Serial.printf("%.2f", avg_interval_us);
-        Serial.println();
-        Serial.print("  filtered_rate_avg_hz: ");
-        Serial.printf("%.2f", avg_hz);
-        Serial.println();
-        Serial.print("  filtered_interval_min_us: ");
-        Serial.print(g_lite_min_interval_us);
-        Serial.println();
-        Serial.print("  filtered_interval_max_us: ");
-        Serial.print(g_lite_max_interval_us);
-        Serial.println();
-
-        g_lite_sum_interval_us = 0;
-        g_lite_interval_count = 0;
-        g_lite_min_interval_us = 0;
-        g_lite_max_interval_us = 0;
-    }
-}
-#endif
-
-// One-time move of the settings to the larger filesystem (64 KB -> 768 KB for firmware
-// updates over the serial port). The old filesystem lies at the end of flash, inside the
-// last 64 KB of the new one; formatting the new one only writes its first blocks. So before
-// the new filesystem is first mounted, mount the old one read-only at its old address, keep
-// its (small) files in RAM, format the new one and write them back.
-namespace fs_migration {
-    constexpr uint32_t kOldFsAddr = 0x101EF000; // 64 KB filesystem of the earlier layout
-    constexpr uint32_t kOldFsSize = 0x10000;
-    extern "C" uint8_t _FS_start;
-
-    void run()
-    {
-        if (reinterpret_cast<uint32_t>(&_FS_start) == kOldFsAddr) {
-            return; // layout unchanged
-        }
-        LittleFS.setConfig(LittleFSConfig(false));
-        const bool have_new = LittleFS.begin();
-        LittleFS.end();
-        LittleFS.setConfig(LittleFSConfig(true));
-        if (have_new) {
-            return; // already migrated (or freshly formatted earlier)
-        }
-        FS old = FS(FSImplPtr(new littlefs_impl::LittleFSImpl(reinterpret_cast<uint8_t*>(kOldFsAddr), kOldFsSize, 256, 4096, 4)));
-        old.setConfig(LittleFSConfig(false));
-        if (!old.begin()) {
-            return; // nothing to keep: the new filesystem gets formatted as usual
-        }
-        struct Saved {
-            char name[40];
-            uint8_t data[512];
-            size_t len;
-        };
-        static Saved files[16];
-        int count = 0;
-        Dir dir = old.openDir("/");
-        while (dir.next() && count < 16) {
-            if (!dir.isFile() || dir.fileSize() > sizeof(files[0].data)) {
-                continue;
-            }
-            File f = dir.openFile("r");
-            if (!f) {
-                continue;
-            }
-            Saved& s = files[count];
-            snprintf(s.name, sizeof(s.name), "/%s", dir.fileName().c_str());
-            s.len = f.read(s.data, sizeof(s.data));
-            f.close();
-            ++count;
-        }
-        old.end();
-        if (!LittleFS.format() || !LittleFS.begin()) {
-            return;
-        }
-        for (int i = 0; i < count; ++i) {
-            File f = LittleFS.open(files[i].name, "w");
-            if (f) {
-                f.write(files[i].data, files[i].len);
-                f.close();
-            }
-        }
-        Serial.printf("FS: moved %d file(s) to the new filesystem\n", count);
-    }
-} // namespace fs_migration
-
-// Upload "touch 1200" (TinyUSB_Port_EnterDFU, wrapped by the linker via -Wl,--wrap):
-// the library resets straight into the USB bootloader, which reconnects within a few ms.
-// Hubs debounce connection changes for ~100 ms, so the host never saw a disconnect and
-// talked to the bootloader as if it were the old device – on the user's external hub the
-// port then failed ("Device Descriptor Request Failed", code 43) until the hub was reset.
-// Disconnect first and stay off long enough for a clean unplug. Runs in the USB IRQ task.
-extern "C" {
-#include "pico/bootrom.h"
-#include "pico/time.h"
-}
-extern "C" void __wrap__Z21TinyUSB_Port_EnterDFUv(void)
-{
-    tud_disconnect();
-    busy_wait_ms(300); // 1.5 s was tested: same failure rate on the external hub
-    reset_usb_boot(0, 0);
-    while (true) {
-    }
-}
 
 void setup()
 {
@@ -2292,12 +2154,18 @@ void setup()
         oledDisplay.startBootAnimation();
     }
 #endif
+    wdt::g_caused_reboot = watchdog_enable_caused_reboot();
+    if (wdt::g_caused_reboot) {
+        Serial.println("Restarted by the watchdog");
+    }
+    wdt::start(); // after setup: formatting the filesystem on first boot may take seconds
 }
 
 void loop()
 {
     serial_update::poll(); // firmware update over the serial port (blocks while it runs)
     const uint32_t now = millis();
+    wdt::feed(now);
     float rawSensorData[9];
     uint8_t sensor_status;
 
@@ -2461,7 +2329,9 @@ void loop()
         }
 
         case StateMachine::State::CALIBRATE_COMPUTE: {
+            wdt::pause(); // the fit blocks the loop
             stateMachine.handle_CALIBRATE_COMPUTE();
+            wdt::start();
             break;
         }
 
@@ -2960,6 +2830,7 @@ void loop1()
     CoreMailbox::RawSensorData local_sample = {};
 
     if (!CoreMailbox::consumeRaw(last_raw_seq, local_sample)) {
+        CoreMailbox::waitForWork(); // sleep until Core 0 publishes the next sample (was a busy loop)
         return;
     }
 

@@ -1,5 +1,9 @@
 // Firmware version shown on the OLED info screen
+// Set by tools/git_version.py from the git tag (e.g. MK2-v1.1, MK2-v1.1+3 = 3 commits later,
+// "*" = uncommitted changes); this value is only used when building without git.
+#ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "MK2-r1.0"
+#endif
 
 // Usage time ("Usage" on the info screen): knob movement plus this much before and after
 #define USAGE_DEBOUNCE_MS 10000
@@ -163,6 +167,10 @@ extern float g_rt_rotation_gain;
 #define OLED_PIN_SDA D6
 #define OLED_PIN_SCL D7
 #define OLED_CONTRAST 128
+// OLED I2C clock. SSD1306/SH1106 are specified for 400 kHz, but nearly all modules run at
+// 1 MHz, which halves the time a screen update blocks the main loop (and HID reports).
+// If the picture is garbled or the screen stays dark, go back to 400000.
+#define OLED_I2C_CLOCK 1000000
 
 // Settings menu (long press both buttons, needs the OLED). Push the knob forward /
 // backward to move through the list, twist it to change a value in the editor.
@@ -333,6 +341,15 @@ extern float g_rt_rotation_gain;
 
 // Axes reports are sent as soon as Core 1 delivers a new pose (no fixed report
 // interval, ported from upstream PR #6); the USB poll interval is 1 ms.
+
+// =============================================================================
+// WATCHDOG
+// The hardware watchdog reboots the mouse if the main loop hangs or core 1 stops
+// processing sensor samples. Long, known-blocking work (calibration fit, firmware update
+// over the serial port) pauses it. 0 = off.
+// =============================================================================
+#define WATCHDOG_TIMEOUT_MS 2000
+#define WATCHDOG_CORE1_STALL_MS 1000 // core 1 may leave a sensor sample unprocessed this long
 
 // =============================================================================
 // DEBUGGING AND PROFILING

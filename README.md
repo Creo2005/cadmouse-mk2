@@ -25,6 +25,9 @@ so the official **3DxWare** driver picks it up and every CAD program that suppor
 - Robust **sensor-error recovery** without replugging, burn-in protection, usage counter, factory reset.
 - Smoother motion: ported upstream PR #6 (1 ms HID poll) and PR #7 (EKF without backward solve).
 - Values tuned for the **printed "spring v3"** knob spring (equal finger force on all 6 axes).
+- **Hardware watchdog**: if the firmware ever hangs (either core), the mouse restarts by itself in ~2 s.
+- Core 1 sleeps between sensor samples instead of spinning; the OLED bus runs at 1 MHz (shorter stalls of the main loop).
+- **Unit tests** of the dipole model, Kalman filter and normalization run on every push.
 
 Detailed engineering notes: [`CLAUDE.md`](CLAUDE.md). The original maximweb documentation
 (dipole model, EKF, LED codes, tuning guide): [`firmware/README.md`](firmware/README.md).
@@ -40,7 +43,7 @@ GitHub Actions builds every variant on each push. Ready `.uf2` files:
 | --- | --- | --- | --- |
 | `cadmouse-RP2350-oled.uf2` | Seeed XIAO RP2350 | 128x64 I2C OLED | Main variant. Also works without the OLED connected (falls back to LED blinks). |
 | `cadmouse-RP2350-nodisplay.uf2` | Seeed XIAO RP2350 | none | No display code at all, smaller. Speed = 1–4 green blinks, hold both buttons ~1 s and release = recalibration. |
-| `cadmouse-RP2040-oled.uf2` | Seeed XIAO RP2040 | 128x64 I2C OLED | Original board. Experimental: not tested on hardware. |
+| `cadmouse-RP2040-oled.uf2` | Seeed XIAO RP2040 | 128x64 I2C OLED | Original board. The OLED gets its own I2C bus (it used to steal the sensor bus). Experimental: not tested on hardware. |
 | *round LCD* | Seeed XIAO RP2350 | Waveshare 1.28" round GC9A01 | **Planned.** The mount is designed (see `cad/`), the firmware back-end is not written yet. |
 
 ## Flashing
@@ -88,6 +91,7 @@ Close any serial monitor that holds the port first. If the firmware does not ans
 - Board: **Seeed XIAO RP2350** (pin-compatible with the original XIAO RP2040), sensor PCB of the CAD Mouse MK2.
 - OLED 128x64 I2C on its own bus: **SDA = D6, SCL = D7, VCC = 3V3, GND**. Auto-detected at 0x3C/0x3D.
   `OLED_CONTROLLER` in `firmware/include/config.h`: 1 = SSD1306 (0.96"), 2 = SH1106 (1.3").
+  The bus runs at 1 MHz (`OLED_I2C_CLOCK`); if the picture is garbled or stays dark, set it to `400000`.
 - Planned round LCD (Waveshare 1.28", GC9A01, SPI1): D17 SCK, D15 MOSI, D18 CS, D16 DC, D14 RST, D13 backlight, 3V3, GND.
 
 ## CAD models (`cad/`)
@@ -106,6 +110,14 @@ pio run -e RP2040
 
 Settings (LED count, pins, speed gains, spring travel, deadzones, emulated SpaceMouse model) are in
 [`firmware/include/config.h`](firmware/include/config.h).
+
+```sh
+pio test -e native            # unit tests on the PC (dipole model, EKF, normalization)
+```
+
+**Version and releases.** The version is taken from the git tag: a build of tag `v1.1` shows `MK2-v1.1`,
+three commits later `MK2-v1.1+3`, with uncommitted changes a `*` is added (Info screen, boot animation,
+`#PING`). To publish a release, push a tag: `git tag v1.1 && git push origin v1.1`.
 
 ## License and credits
 
