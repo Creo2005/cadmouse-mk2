@@ -32,14 +32,14 @@ jobs:
           #   name: RP2350 + round LCD 1.28"
           #   file: cadmouse-RP2350-round.uf2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Cache PlatformIO
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.platformio
@@ -59,7 +59,7 @@ jobs:
           cp .pio/build/${{ matrix.env }}/firmware.uf2 dist/${{ matrix.file }}
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.env }}
           path: dist/${{ matrix.file }}
@@ -71,11 +71,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*.uf2
           generate_release_notes: true
