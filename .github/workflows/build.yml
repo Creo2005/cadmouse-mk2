@@ -1,0 +1,81 @@
+name: Build firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: RP2350
+            name: RP2350 + OLED 128x64
+            file: cadmouse-RP2350-oled.uf2
+          - env: RP2350_nodisplay
+            name: RP2350 without display
+            file: cadmouse-RP2350-nodisplay.uf2
+          - env: RP2040
+            name: RP2040 + OLED 128x64
+            file: cadmouse-RP2040-oled.uf2
+          # Waveshare 1.28" round LCD (GC9A01): enable when [env:RP2350_round] exists in platformio.ini
+          # - env: RP2350_round
+          #   name: RP2350 + round LCD 1.28"
+          #   file: cadmouse-RP2350-round.uf2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps
+          key: pio-${{ matrix.env }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ matrix.env }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build ${{ matrix.env }}
+        run: pio run -e ${{ matrix.env }}
+
+      - name: Collect firmware
+        run: |
+          mkdir -p dist
+          cp .pio/build/${{ matrix.env }}/firmware.uf2 dist/${{ matrix.file }}
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.env }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.uf2
+          generate_release_notes: true
