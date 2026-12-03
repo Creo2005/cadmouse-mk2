@@ -12,7 +12,7 @@
 #include "led_controller.h"
 #include "normalization.h"
 // Included in every display variant: the settings / menu code shares the display enums
-// (only the display object and its calls depend on OLED_ENABLED)
+// (only the display object and its calls depend on the display type: HOME_DISPLAY = oledDisplay or roundDisplay)
 #include "oled_display.h"
 #include <Updater.h> // serial firmware update, independent of the display
 #include "games.h"
@@ -25,6 +25,8 @@
 #include <LittleFS.h>
 #include "fs_migration.h"
 #include "lite_profiler.h"
+#include "lcd_test.h"
+#include "round_display.h"
 #include "watchdog.h"
 #include "hardware/watchdog.h"
 
@@ -84,6 +86,10 @@ HIDController hidController = HIDController();
 SleepController sleepController = SleepController();
 #if OLED_ENABLED
 OledDisplay oledDisplay;
+#define HOME_DISPLAY oledDisplay
+#elif ROUND_LCD_ENABLED
+RoundDisplay roundDisplay;
+#define HOME_DISPLAY roundDisplay
 #endif
 
 float latest_estimated_state[12] = {0.0f};
@@ -194,9 +200,9 @@ namespace {
 
     void show_sensitivity_mode()
     {
-#if OLED_ENABLED
-        // The OLED shows the mode; the LED blinks are only a fallback without it
-        if (oledDisplay.present()) {
+#ifdef HOME_DISPLAY
+        // The display shows the mode; the LED blinks are only a fallback without it
+        if (HOME_DISPLAY.present()) {
             return;
         }
 #endif
@@ -296,9 +302,21 @@ namespace {
 
     const char* const kOffName[kLangCount] = {"Вимк.", "Off"};
     const char* const kOnName[kLangCount] = {"Увімк.", "On"};
+    const char* const kPowerAnimNames[kLangCount][2] = {{"Діафрагма", "Кінескоп"}, {"Iris", "CRT TV"}};
+    // Round LCD look: theme and wallpaper (0 = none, 1..10 = round_wallpaper.cpp designs)
+    const char* const kUiThemeNames[kLangCount][2] = {{"Темна", "Світла"}, {"Dark", "Light"}};
+    constexpr uint8_t kWallpaperCount = 11;
+    const char* const kWallpaperNames[kLangCount][kWallpaperCount] = {
+        {"Немає", "Сяйво", "Захід", "Океан", "Туманність", "Пастель", "Лава", "Ліс", "Хвилі", "Шовк", "Призма"},
+        {"None", "Aurora", "Sunset", "Ocean", "Nebula", "Pastel", "Lava", "Forest", "Ripples", "Silk", "Prism"},
+    };
     const char* const kLevelNames[] = {"", "1", "2", "3", "4", "5"}; // [0] = Off (localized)
     constexpr uint8_t kLedBrightness[] = {0, 10, 20, 40, 80, 160};   // index 0 = LEDs off
-    constexpr uint8_t kScreenContrast[] = {0, 1, 40, 100, 180, 255}; // index 0 unused (screen min = 1)
+    // Screen brightness 1..10 in 10 % steps; level 1 still lights the screen (the old level 1 = 1/255
+    // was practically off on the round LCD's gamma-corrected backlight). Index 0 unused.
+    constexpr uint8_t kScreenLevelCount = 10;
+    constexpr uint8_t kScreenContrast[kScreenLevelCount + 1] = {0, 26, 51, 77, 102, 128, 153, 179, 204, 230, 255};
+    const char* const kScreenLevelNames[kScreenLevelCount + 1] = {"", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
 
     // Sleep timeout code: 0 = 30 s, 1..60 = minutes, 61 = never
     constexpr uint8_t kSleepNever = 61;
@@ -334,11 +352,11 @@ namespace {
     constexpr uint8_t kMenuTimeoutCount = sizeof(kMenuTimeoutMs) / sizeof(kMenuTimeoutMs[0]);
 
     struct UserSettings {
-        uint8_t version = 14;
+        uint8_t version = 17;
         uint8_t led_color = 0;    // kColors index
         uint8_t led_level = 3;    // kLedBrightness index (3 = 40 = old default)
         uint8_t glow_color = 6;   // 0 = off, else kColors index + 1 (6 = Cyan)
-        uint8_t screen_level = 3; // kScreenContrast index 1..5
+        uint8_t screen_level = 4; // kScreenContrast index 1..10 (v15; 1..5 before)
         uint8_t sleep_index = 1;  // sleep code (sleep_ms(): 0 = 30 s, 1..60 min, 61 = never); v10 stored a table index
         uint8_t language = LANG_UK;
         uint8_t menu_timeout = 2; // kMenuTimeoutMs index (2 = 30 s)
@@ -357,6 +375,9 @@ namespace {
         uint8_t saver_theme = 0; // v12: OledDisplay::SaverTheme
         char saver_text[32] = "MK2"; // v13: text of the "Text" screensaver theme (UTF-8)
         uint8_t saver_led = 1;       // v14: LEDs during the screensaver: 0 = on, 1 = breathing, 2 = off
+        uint8_t power_anim = 0;      // v16: round LCD sleep / wake effect: 0 = iris, 1 = CRT TV
+        uint8_t ui_theme = 0;        // v17: round LCD look: 0 = dark, 1 = light
+        uint8_t wallpaper = 0;       // v17: round LCD home / menu background: 0 = none, 1..10
     } g_settings;
 
     constexpr uint8_t kRotationPctMin = 50;
@@ -395,13 +416,17 @@ namespace {
             CoreMailbox::requestFilterReset();
         }
         ledController.set_host_enabled(g_host_leds_on && s.led_level != 0);
-#if OLED_ENABLED
-        oledDisplay.setContrast(kScreenContrast[s.screen_level]);
-        oledDisplay.setLayout(s.layout);
-        oledDisplay.setScreensaver(s.saver * 60000u);
-        oledDisplay.setScreensaverTheme(s.saver_theme);
-        oledDisplay.setScreensaverText(s.saver_text);
-        oledDisplay.setLanguage(s.language == LANG_EN ? OledDisplay::LANG_EN : OledDisplay::LANG_UK);
+#ifdef HOME_DISPLAY
+        HOME_DISPLAY.setContrast(kScreenContrast[s.screen_level]);
+#if ROUND_LCD_ENABLED
+        HOME_DISPLAY.setPowerAnimation(s.power_anim);
+        HOME_DISPLAY.setStyle(s.ui_theme, s.wallpaper);
+#endif
+        HOME_DISPLAY.setLayout(s.layout);
+        HOME_DISPLAY.setScreensaver(s.saver * 60000u);
+        HOME_DISPLAY.setScreensaverTheme(s.saver_theme);
+        HOME_DISPLAY.setScreensaverText(s.saver_text);
+        HOME_DISPLAY.setLanguage(s.language == LANG_EN ? OledDisplay::LANG_EN : OledDisplay::LANG_UK);
 #endif
         // Re-render the running light with the new color/brightness
         if (stateMachine.get_state() == StateMachine::State::RUNNING) {
@@ -417,9 +442,9 @@ namespace {
             const int n = f.read(buf, sizeof(buf));
             f.close();
             // Bytes stored by each file version; newer fields keep their defaults
-            static const uint8_t kStoredSize[] = {0, 6, 7, 8, 9, 14, 15, 15, 16, 18, 18, 18, 19, 51, 52};
+            static const uint8_t kStoredSize[] = {0, 6, 7, 8, 9, 14, 15, 15, 16, 18, 18, 18, 19, 51, 52, 52, 53, 55};
             const uint8_t ver = n > 0 ? buf[0] : 0;
-            if (ver < 1 || ver > 14 || n < kStoredSize[ver]) {
+            if (ver < 1 || ver > 17 || n < kStoredSize[ver]) {
                 return;
             }
             UserSettings s;
@@ -449,8 +474,13 @@ namespace {
             if (ver < 13 || !s.saver_text[0]) {
                 snprintf(s.saver_text, sizeof(s.saver_text), "MK2");
             }
-            s.version = 14;
-            const bool ok = s.saver_led <= 2 && s.led_color < kColorCount && s.led_level <= 5 && s.glow_color <= kColorCount && s.screen_level >= 1 && s.screen_level <= 5 && s.sleep_index < kSleepCount && s.language < kLangCount && s.menu_timeout < kMenuTimeoutCount && s.boot_animation <= 1 && s.curve < kCurveCount && s.dz_trans < kDeadzoneCount && s.dz_rot < kDeadzoneCount && s.smoothing < kSmoothingCount && s.precision <= 2 && s.rot_pct >= kRotationPctMin && s.rot_pct <= kRotationPctMax && s.prec_pct >= 5 && s.prec_pct <= 95 && s.prec_pct % 5 == 0 && s.layout < OledDisplay::LAYOUT_COUNT && s.saver <= 60 && s.saver_theme < OledDisplay::SAVER_THEME_COUNT;
+            if (ver <= 14) {
+                // v14 and older: 5 screen levels (contrast 1 / 40 / 100 / 180 / 255) -> nearest of 10
+                static const uint8_t kOldScreen[] = {4, 1, 2, 4, 7, 10};
+                s.screen_level = s.screen_level < sizeof(kOldScreen) ? kOldScreen[s.screen_level] : 4;
+            }
+            s.version = 17;
+            const bool ok = s.saver_led <= 2 && s.power_anim <= 1 && s.ui_theme <= 1 && s.wallpaper < kWallpaperCount && s.led_color < kColorCount && s.led_level <= 5 && s.glow_color <= kColorCount && s.screen_level >= 1 && s.screen_level <= kScreenLevelCount && s.sleep_index < kSleepCount && s.language < kLangCount && s.menu_timeout < kMenuTimeoutCount && s.boot_animation <= 1 && s.curve < kCurveCount && s.dz_trans < kDeadzoneCount && s.dz_rot < kDeadzoneCount && s.smoothing < kSmoothingCount && s.precision <= 2 && s.rot_pct >= kRotationPctMin && s.rot_pct <= kRotationPctMax && s.prec_pct >= 5 && s.prec_pct <= 95 && s.prec_pct % 5 == 0 && s.layout < OledDisplay::LAYOUT_COUNT && s.saver <= 60 && s.saver_theme < OledDisplay::SAVER_THEME_COUNT;
             if (ok) {
                 if (s.saver >= saver_option_count(s.sleep_index)) {
                     s.saver = saver_option_count(s.sleep_index) - 1;
@@ -514,14 +544,18 @@ namespace {
         MENU_THEME_MATRIX,
         MENU_THEME_SNOW,
         MENU_THEME_EYES,
+        MENU_THEME_TESSERACT,
         MENU_SAVER_TEXT,    // edit the text of the "Text" theme
         MENU_SAVER_MENU,    // opens the screensaver submenu (timeout + theme)
         MENU_SAVER_LED,     // LEDs during the screensaver: on / breathing / off
+        MENU_POWER_ANIM,    // round LCD: sleep / wake effect (iris / CRT TV)
+        MENU_UI_THEME,      // round LCD: dark / light
+        MENU_WALLPAPER,     // round LCD: home / menu background
         MENU_COUNT,
     };
     const char* const kMenuLabels[kLangCount][MENU_COUNT] = {
-        {"Швидкість", "Колір", "Яскравість", "Світіння", "Яскравість екр.", "Сон через", "Мова", "Калібрування", "Вихід", "Автозакриття", "Заставка", "Світлодіоди", "Назад", "Перезавантаження", "Перезапуск", "Режим прошивки", "Інформація", "Відгук", "Крива", "Зона зсуву", "Зона нахилу", "Згладжування", "Точний режим", "Діагностика", "Скинути все", "Обертання", "Точна швидкість", "Екран", "Вигляд", "Затримка", "Тема", "Куб", "Зорі", "Дощ", "Життя", "Лісажу", "Напис", "Матриця", "Сніг", "Очі", "Текст", "Зберігач", "Підсвітка"}, // game names are not translated
-        {"Speed", "Color", "Brightness", "Motion glow", "Screen bright.", "Sleep after", "Language", "Calibrate", "Exit", "Menu timeout", "Boot animation", "LEDs", "Back", "Reboot", "Restart", "Flashing mode", "Info", "Response", "Curve", "Deadzone push", "Deadzone tilt", "Smoothing", "Precision btn", "Diagnostics", "Factory reset", "Rotation", "Precision speed", "Display", "Home view", "Delay", "Theme", "Cube", "Stars", "Rain", "Life", "Lissajous", "Text", "Matrix", "Snow", "Eyes", "Text", "Screensaver", "LEDs"},
+        {"Швидкість", "Колір", "Яскравість", "Світіння", "Яскравість екр.", "Сон через", "Мова", "Калібрування", "Вихід", "Автозакриття", "Заставка", "Світлодіоди", "Назад", "Перезавантаження", "Перезапуск", "Режим прошивки", "Інформація", "Відгук", "Крива", "Зона зсуву", "Зона нахилу", "Згладжування", "Точний режим", "Діагностика", "Скинути все", "Обертання", "Точна швидкість", "Екран", "Вигляд", "Затримка", "Тема", "Куб", "Зорі", "Дощ", "Життя", "Лісажу", "Напис", "Матриця", "Сніг", "Очі", "Тесеракт", "Текст", "Зберігач", "Підсвітка", "Ефект сну", "Тема", "Шпалери"}, // game names are not translated
+        {"Speed", "Color", "Brightness", "Motion glow", "Screen bright.", "Sleep after", "Language", "Calibrate", "Exit", "Menu timeout", "Boot animation", "LEDs", "Back", "Reboot", "Restart", "Flashing mode", "Info", "Response", "Curve", "Deadzone push", "Deadzone tilt", "Smoothing", "Precision btn", "Diagnostics", "Factory reset", "Rotation", "Precision speed", "Display", "Home view", "Delay", "Theme", "Cube", "Stars", "Rain", "Life", "Lissajous", "Text", "Matrix", "Snow", "Eyes", "Tesseract", "Text", "Screensaver", "LEDs", "Sleep effect", "Theme", "Wallpaper"},
     };
     // Menu pages: main page and the LED submenu
     constexpr uint8_t PAGE_MAIN = 0;
@@ -534,7 +568,7 @@ namespace {
     constexpr uint8_t PAGE_SAVER = 7;
     constexpr uint8_t kPageCount = 8;
     // Screensaver page: delay, then (below a divider) the theme list, then the text row
-    constexpr uint8_t kSaverPage[] = {MENU_SAVER, MENU_SAVER_LED, MENU_THEME_CUBE, MENU_THEME_STARS, MENU_THEME_RAIN, MENU_THEME_LIFE, MENU_THEME_LISSAJOUS, MENU_THEME_TEXT, MENU_THEME_MATRIX, MENU_THEME_SNOW, MENU_THEME_EYES, MENU_SAVER_TEXT};
+    constexpr uint8_t kSaverPage[] = {MENU_SAVER, MENU_SAVER_LED, MENU_THEME_CUBE, MENU_THEME_STARS, MENU_THEME_RAIN, MENU_THEME_LIFE, MENU_THEME_LISSAJOUS, MENU_THEME_TEXT, MENU_THEME_MATRIX, MENU_THEME_SNOW, MENU_THEME_EYES, MENU_THEME_TESSERACT, MENU_SAVER_TEXT};
     // Where "back" goes from a page
     uint8_t page_parent(uint8_t page)
     {
@@ -544,9 +578,14 @@ namespace {
             default: return PAGE_MAIN;
         }
     }
-    constexpr uint8_t kThemesPage[] = {MENU_THEME_CUBE, MENU_THEME_STARS, MENU_THEME_RAIN, MENU_THEME_LIFE, MENU_THEME_LISSAJOUS, MENU_THEME_TEXT, MENU_THEME_MATRIX, MENU_THEME_SNOW, MENU_THEME_EYES, MENU_SAVER_TEXT};
+    constexpr uint8_t kThemesPage[] = {MENU_THEME_CUBE, MENU_THEME_STARS, MENU_THEME_RAIN, MENU_THEME_LIFE, MENU_THEME_LISSAJOUS, MENU_THEME_TEXT, MENU_THEME_MATRIX, MENU_THEME_SNOW, MENU_THEME_EYES, MENU_THEME_TESSERACT, MENU_SAVER_TEXT};
     constexpr uint8_t kMainPage[] = {MENU_CALIBRATE, MENU_SPEED, MENU_RESPONSE, MENU_LEDS, MENU_DISPLAY, MENU_LANGUAGE, MENU_INFO, MENU_DIAG, MENU_REBOOT};
-    constexpr uint8_t kDisplayPage[] = {MENU_SCREEN, MENU_LAYOUT, MENU_SAVER_MENU, MENU_SLEEP, MENU_MENU_TIMEOUT, MENU_BOOT_ANIM}; // right button = back / close: no Back / Exit rows // calibrate first: reachable without moving the knob
+#if ROUND_LCD_ENABLED
+    constexpr uint8_t kDisplayPage[] = {MENU_SCREEN, MENU_UI_THEME, MENU_WALLPAPER, MENU_LAYOUT, MENU_SAVER_MENU, MENU_SLEEP, MENU_POWER_ANIM, MENU_MENU_TIMEOUT, MENU_BOOT_ANIM};
+#else
+    constexpr uint8_t kDisplayPage[] = {MENU_SCREEN, MENU_LAYOUT, MENU_SAVER_MENU, MENU_SLEEP, MENU_MENU_TIMEOUT, MENU_BOOT_ANIM};
+#endif
+    // right button = back / close: no Back / Exit rows // calibrate first: reachable without moving the knob
     constexpr uint8_t kLedPage[] = {MENU_LED_COLOR, MENU_LED_LEVEL, MENU_GLOW};
     constexpr uint8_t kRebootPage[] = {MENU_RESTART, MENU_BOOTLOADER, MENU_FACTORY_RESET};
     constexpr uint8_t kResponsePage[] = {MENU_CURVE, MENU_ROT_GAIN, MENU_DZ_TRANS, MENU_DZ_ROT, MENU_SMOOTHING, MENU_PRECISION, MENU_PREC_GAIN};
@@ -652,8 +691,8 @@ namespace {
 
     void menu_open(uint32_t now)
     {
-#if OLED_ENABLED
-        if (!oledDisplay.present()) {
+#ifdef HOME_DISPLAY
+        if (!HOME_DISPLAY.present()) {
             return;
         }
         g_menu = MenuState();
@@ -674,8 +713,8 @@ namespace {
         g_menu.open = false;
         // Do not forward the button that closed the menu to the host
         g_suppress_buttons_until_release = true;
-#if OLED_ENABLED
-        oledDisplay.release();
+#ifdef HOME_DISPLAY
+        HOME_DISPLAY.release();
 #endif
     }
 
@@ -879,7 +918,7 @@ namespace {
 
     void info_draw()
     {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         const bool uk = lang() == LANG_UK;
         static char v[kInfoLines][24];
         snprintf(v[0], sizeof(v[0]), "%s", FIRMWARE_VERSION);
@@ -936,7 +975,7 @@ namespace {
         for (int i = 0; i < kInfoLines; ++i) {
             values[i] = v[i];
         }
-        oledDisplay.drawInfo(uk ? "Інформація" : "Info", kLabels[lang()], values, kInfoLines, g_menu.info_scroll);
+        HOME_DISPLAY.drawInfo(uk ? "Інформація" : "Info", kLabels[lang()], values, kInfoLines, g_menu.info_scroll);
 #endif
     }
 
@@ -945,7 +984,7 @@ namespace {
 
     void diag_draw()
     {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         const bool uk = lang() == LANG_UK;
         static char v[kDiagLines][32];
         snprintf(v[0], sizeof(v[0]), ">"); // left button opens the Center window
@@ -996,7 +1035,7 @@ namespace {
         for (int i = 0; i < kDiagLines; ++i) {
             values[i] = v[i];
         }
-        oledDisplay.drawInfo(uk ? "Діагностика" : "Diagnostics", kLabels[lang()], values, kDiagLines, g_menu.diag_scroll, true, 0); // row 0 "Center >" is the selectable item
+        HOME_DISPLAY.drawInfo(uk ? "Діагностика" : "Diagnostics", kLabels[lang()], values, kDiagLines, g_menu.diag_scroll, true, 0); // row 0 "Center >" is the selectable item
 #endif
     }
 
@@ -1006,7 +1045,7 @@ namespace {
     // Live = the current filtered pose before that correction. mm -> um.
     void center_draw()
     {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         const bool uk = lang() == LANG_UK;
         float off[6];
         RestOffset::get(off);
@@ -1015,7 +1054,7 @@ namespace {
             rest[i] = off[i] * 1000.0f;
             live[i] = g_dbg_raw_pose[i] * 1000.0f;
         }
-        oledDisplay.drawCenter(uk ? "Центр" : "Center", rest, live, uk ? "мкм" : "um");
+        HOME_DISPLAY.drawCenter(uk ? "Центр" : "Center", rest, live, uk ? "мкм" : "um");
 #endif
     }
 
@@ -1024,12 +1063,12 @@ namespace {
     void menu_reboot(bool to_bootloader)
     {
         const bool uk = lang() == LANG_UK;
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         if (to_bootloader) {
-            oledDisplay.drawMessage(uk ? "Режим прошивки" : "Flashing mode", uk ? "Скопіюйте .uf2" : "Copy the .uf2");
+            HOME_DISPLAY.drawMessage(uk ? "Режим прошивки" : "Flashing mode", uk ? "Скопіюйте .uf2" : "Copy the .uf2");
         }
         else {
-            oledDisplay.drawMessage(uk ? "Перезапуск..." : "Restarting...", "");
+            HOME_DISPLAY.drawMessage(uk ? "Перезапуск..." : "Restarting...", "");
         }
 #endif
         (void)uk;
@@ -1056,11 +1095,11 @@ namespace {
 
         void show(uint8_t percent)
         {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
             const bool uk = lang() == LANG_UK;
             char buf[16];
             snprintf(buf, sizeof(buf), "%u%%", percent);
-            oledDisplay.drawMessage(uk ? "Оновлення..." : "Updating...", buf);
+            HOME_DISPLAY.drawMessage(uk ? "Оновлення..." : "Updating...", buf);
 #else
             (void)percent;
 #endif
@@ -1073,11 +1112,11 @@ namespace {
             Serial.print(why);
             Serial.print(" ");
             Serial.println(Update.getError());
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
             if (menu_is_open()) {
                 menu_close();
             }
-            oledDisplay.release();
+            HOME_DISPLAY.release();
 #endif
         }
 
@@ -1139,8 +1178,8 @@ namespace {
             }
             Serial.println("#OK");
             Serial.flush();
-#if OLED_ENABLED
-            oledDisplay.drawMessage(lang() == LANG_UK ? "Встановлення..." : "Installing...", "");
+#ifdef HOME_DISPLAY
+            HOME_DISPLAY.drawMessage(lang() == LANG_UK ? "Встановлення..." : "Installing...", "");
 #endif
             usage::save();
             delay(200);
@@ -1198,6 +1237,11 @@ namespace {
                         Serial.printf("#STATE %s sensors=%u heap=%d uptime=%lus fault=%lu shown=%d oled=%d wdt_reboot=%d\r\n", stateMachine.get_state_name().c_str(),
                                       static_cast<unsigned>(st), rp2040.getFreeHeap(), static_cast<unsigned long>(millis() / 1000),
                                       static_cast<unsigned long>(g_sensor_fault_since_ms), g_sensor_fault_shown ? 1 : 0, g_dbg_oled_status, wdt::g_caused_reboot ? 1 : 0);
+#if ROUND_LCD_ENABLED
+                        char lcd[200];
+                        roundDisplay.stats(lcd, sizeof(lcd));
+                        Serial.printf("%s\r\n", lcd);
+#endif
                     }
                     else if (strcasecmp(cmd, "FILES") == 0) {
                         // Diagnostics: stored files and filesystem usage
@@ -1209,8 +1253,29 @@ namespace {
                         }
                         Serial.printf("#FS used %u of %u\r\n", static_cast<unsigned>(info.usedBytes), static_cast<unsigned>(info.totalBytes));
                     }
+#if !ROUND_LCD_ENABLED
+                    else if (strcasecmp(cmd, "LCDTEST") == 0) {
+                        // Round LCD bring-up: red/green/blue/white fills, then the orientation pattern
+                        wdt::pause();
+                        const bool ok = lcd_test::run(true);
+                        wdt::start();
+                        Serial.print(ok ? "#LCDTEST done\r\n" : "#LCDTEST not available on this board\r\n");
+                    }
+#else
+                    else if (strcasecmp(cmd, "LCDPROF") == 0) {
+                        // Round LCD: render time per band of every home view and screensaver
+                        wdt::pause();
+                        roundDisplay.profile();
+                        wdt::start();
+                    }
+                    else if (strcasecmp(cmd, "LCDBENCH") == 0) {
+                        // Round LCD: redraw continuously for 3 s, then read the frame rate with #STATE
+                        roundDisplay.bench(3000);
+                        Serial.print("#LCDBENCH running 3 s\r\n");
+                    }
+#endif
                     else {
-                        Serial.print("#? unknown command. Commands: STATE, FILES, PING, SENSOROFF\r\n");
+                        Serial.print("#? unknown command. Commands: STATE, FILES, PING, SENSOROFF, LCDTEST\r\n");
                     }
                 }
                 else if (g_len < sizeof(g_line) - 1) {
@@ -1269,7 +1334,7 @@ namespace {
             case MENU_LED_COLOR: return kColorCount;
             case MENU_LED_LEVEL: return 6;
             case MENU_GLOW: return kColorCount + 1;
-            case MENU_SCREEN: return 5;
+            case MENU_SCREEN: return kScreenLevelCount;
             case MENU_SLEEP: return kSleepCount;
             case MENU_LANGUAGE: return kLangCount;
             case MENU_MENU_TIMEOUT: return kMenuTimeoutCount;
@@ -1284,6 +1349,9 @@ namespace {
             case MENU_LAYOUT: return OledDisplay::LAYOUT_COUNT;
             case MENU_SAVER: return saver_option_count(g_settings.sleep_index); // only below the sleep timeout
             case MENU_SAVER_LED: return 3;
+            case MENU_POWER_ANIM: return 2;
+            case MENU_UI_THEME: return 2;
+            case MENU_WALLPAPER: return kWallpaperCount;
             case MENU_FACTORY_RESET: return 2;
             default: return 0;
         }
@@ -1311,6 +1379,9 @@ namespace {
             case MENU_LAYOUT: return g_settings.layout;
             case MENU_SAVER: return g_settings.saver;
             case MENU_SAVER_LED: return g_settings.saver_led;
+            case MENU_POWER_ANIM: return g_settings.power_anim;
+            case MENU_UI_THEME: return g_settings.ui_theme;
+            case MENU_WALLPAPER: return g_settings.wallpaper;
             case MENU_FACTORY_RESET: return g_menu.reset_confirm;
             default: return 0;
         }
@@ -1349,6 +1420,9 @@ namespace {
             case MENU_LAYOUT: g_settings.layout = v; break;
             case MENU_SAVER: g_settings.saver = v; break;
             case MENU_SAVER_LED: g_settings.saver_led = v; break;
+            case MENU_POWER_ANIM: g_settings.power_anim = v; break;
+            case MENU_UI_THEME: g_settings.ui_theme = v; break;  // applied live: the editor shows it
+            case MENU_WALLPAPER: g_settings.wallpaper = v; break; // live: the editor's background is the preview
             case MENU_FACTORY_RESET: g_menu.reset_confirm = v; return;
             default: return;
         }
@@ -1367,7 +1441,7 @@ namespace {
             case MENU_LED_COLOR: return kColors[g_settings.led_color].name[l];
             case MENU_LED_LEVEL: return g_settings.led_level ? kLevelNames[g_settings.led_level] : kOffName[l];
             case MENU_GLOW: return g_settings.glow_color ? kColors[g_settings.glow_color - 1].name[l] : kOffName[l];
-            case MENU_SCREEN: return kLevelNames[g_settings.screen_level];
+            case MENU_SCREEN: return kScreenLevelNames[g_settings.screen_level];
             case MENU_SLEEP: {
                 static char buf[12];
                 const uint8_t c = g_settings.sleep_index;
@@ -1405,9 +1479,13 @@ namespace {
             case MENU_THEME_TEXT:
             case MENU_THEME_MATRIX:
             case MENU_THEME_SNOW:
-            case MENU_THEME_EYES: return item - MENU_THEME_CUBE == g_settings.saver_theme ? "*" : ""; // selected
+            case MENU_THEME_EYES:
+            case MENU_THEME_TESSERACT: return ""; // the selected one gets a check mark (MENU_ROW_CHECKED)
             case MENU_SAVER_TEXT: return g_settings.saver_text;
             case MENU_SAVER_MENU: return menu_value_text(MENU_SAVER); // shows the delay
+            case MENU_POWER_ANIM: return kPowerAnimNames[l][g_settings.power_anim < 2 ? g_settings.power_anim : 0];
+            case MENU_UI_THEME: return kUiThemeNames[l][g_settings.ui_theme ? 1 : 0];
+            case MENU_WALLPAPER: return kWallpaperNames[l][g_settings.wallpaper < kWallpaperCount ? g_settings.wallpaper : 0];
             case MENU_SAVER_LED: {
                 static const char* const kNames[kLangCount][3] = {{"Увімкн.", "Дихання", "Вимкн."}, {"On", "Breathing", "Off"}};
                 return kNames[l][g_settings.saver_led];
@@ -1536,12 +1614,12 @@ namespace {
 
     void text_edit_draw()
     {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         const char* chars[kTextMaxLen];
         for (uint8_t i = 0; i < g_menu.text_len; ++i) {
             chars[i] = g_charset[g_menu.text_chars[i]];
         }
-        oledDisplay.drawTextEditor(kMenuLabels[lang()][MENU_SAVER_TEXT], chars, g_menu.text_len, kTextMaxLen, g_menu.text_pos, kEditHint[lang()]);
+        HOME_DISPLAY.drawTextEditor(kMenuLabels[lang()][MENU_SAVER_TEXT], chars, g_menu.text_len, kTextMaxLen, g_menu.text_pos, kEditHint[lang()]);
 #endif
     }
 
@@ -1574,7 +1652,7 @@ namespace {
         if (item == MENU_SAVER || item == MENU_SAVER_MENU) {
             return saver_max_minutes(g_settings.sleep_index) == 0;
         }
-        if (item == MENU_SAVER_THEME || (item >= MENU_THEME_CUBE && item <= MENU_THEME_EYES) || item == MENU_SAVER_TEXT || item == MENU_SAVER_LED) {
+        if (item == MENU_SAVER_THEME || (item >= MENU_THEME_CUBE && item <= MENU_THEME_TESSERACT) || item == MENU_SAVER_TEXT || item == MENU_SAVER_LED) {
             return saver_max_minutes(g_settings.sleep_index) == 0 || g_settings.saver == 0; // no screensaver
         }
         return false;
@@ -1614,6 +1692,9 @@ namespace {
             case MENU_LAYOUT: return uk ? "Смуги, куб, радар...; утримайте ліву: перегляд" : "Bars, cube, radar...; hold left: preview";
             case MENU_SAVER: return uk ? "Через скільки без дій; утримайте ліву: перегляд" : "After how long idle; hold left: preview";
             case MENU_SAVER_LED: return uk ? "Світлодіоди під час заставки: світять, дихають або гаснуть" : "LEDs during the screensaver: on, breathing or off";
+            case MENU_POWER_ANIM: return uk ? "Як екран засинає і прокидається: діафрагма або старий телевізор" : "How the screen sleeps and wakes: iris or an old CRT TV";
+            case MENU_UI_THEME: return uk ? "Темне або світле оформлення екрана і меню" : "Dark or light look of the screen and menus";
+            case MENU_WALLPAPER: return uk ? "Фон головного екрана і меню; у редакторі видно одразу" : "Home screen and menu background, shown live in the editor";
             case MENU_SAVER_MENU: return uk ? "Затримка і тема зберігача екрана" : "Screensaver delay and theme";
             case MENU_SAVER_THEME: return uk ? "Що показує зберігач: куб, зорі, сніг, матриця..." : "What the screensaver shows: cube, stars, snow, matrix...";
             case MENU_SAVER_TEXT: return uk ? "Текст для теми Напис" : "Text for the Text theme";
@@ -1623,13 +1704,13 @@ namespace {
 
     void menu_draw()
     {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         const uint8_t l = lang();
         uint8_t count = 0;
         const uint8_t* items = page_items(g_menu.page, count);
         const uint8_t item = items[g_menu.cursor];
         if (g_menu.editing) {
-            oledDisplay.drawEditor(kMenuLabels[l][item], menu_value_text(item), kEditHint[l], item == MENU_SPEED ? g_sensitivity_mode : 0, menu_get(item), menu_option_count(item));
+            HOME_DISPLAY.drawEditor(kMenuLabels[l][item], menu_value_text(item), kEditHint[l], item == MENU_SPEED ? g_sensitivity_mode : 0, menu_get(item), menu_option_count(item));
         }
         else {
             const char* labels[MENU_COUNT];
@@ -1641,8 +1722,21 @@ namespace {
                 values[i] = menu_value_text(items[i]);
                 helps[i] = menu_help(items[i]);
                 flags[i] = (menu_item_disabled(items[i]) ? OledDisplay::MENU_ROW_DISABLED : 0) | ((items[i] == MENU_SAVER_TEXT || items[i] == MENU_THEME_CUBE) ? OledDisplay::MENU_ROW_DIVIDER : 0);
+                switch (items[i]) { // rows that open a submenu or a screen
+                    case MENU_LEDS:
+                    case MENU_REBOOT:
+                    case MENU_DISPLAY:
+                    case MENU_RESPONSE:
+                    case MENU_DIAG:
+                    case MENU_INFO:
+                    case MENU_SAVER_MENU: flags[i] |= OledDisplay::MENU_ROW_SUBMENU; break;
+                    default: break;
+                }
+                if (items[i] >= MENU_THEME_CUBE && items[i] <= MENU_THEME_TESSERACT && items[i] - MENU_THEME_CUBE == g_settings.saver_theme) {
+                    flags[i] |= OledDisplay::MENU_ROW_CHECKED; // selected theme
+                }
             }
-            oledDisplay.drawMenu(kPageTitle[l][g_menu.page], labels, values, count, g_menu.cursor, helps, flags);
+            HOME_DISPLAY.drawMenu(kPageTitle[l][g_menu.page], labels, values, count, g_menu.cursor, helps, flags);
         }
 #endif
     }
@@ -1654,8 +1748,8 @@ namespace {
                 menu_restore_saved();
             }
             g_menu.open = false;
-#if OLED_ENABLED
-            oledDisplay.release();
+#ifdef HOME_DISPLAY
+            HOME_DISPLAY.release();
 #endif
             return;
         }
@@ -1713,8 +1807,8 @@ namespace {
                 }
             }
             else {
-#if OLED_ENABLED
-                oledDisplay.drawCalibration(0, 0, true);
+#ifdef HOME_DISPLAY
+                HOME_DISPLAY.drawCalibration(0, 0, true);
 #endif
                 return;
             }
@@ -1738,8 +1832,8 @@ namespace {
                 // Hands-off countdown, shown as stage 1 of the calibration screen
                 const uint32_t remaining = g_menu.calibrate_at_ms - now;
                 g_menu.dirty = false;
-#if OLED_ENABLED
-                oledDisplay.drawCalibration(0, static_cast<uint8_t>(100u - remaining * 100u / 3000u), true);
+#ifdef HOME_DISPLAY
+                HOME_DISPLAY.drawCalibration(0, static_cast<uint8_t>(100u - remaining * 100u / 3000u), true);
 #endif
                 (void)remaining;
                 return;
@@ -1757,8 +1851,8 @@ namespace {
                 g_menu.last_input_ms = now;
                 if (now - g_menu.info_left_since_ms >= 1000) {
                     g_menu.info_left_since_ms = 0;
-#if OLED_ENABLED
-                    if (U8G2* gfx = oledDisplay.beginCustom()) {
+#ifdef HOME_DISPLAY
+                    if (U8G2* gfx = HOME_DISPLAY.beginCustom()) {
                         g_menu.info = false;
                         g_menu.game = true;
                         g_menu.game_prev_left = left; // the held press is not a game action
@@ -1816,12 +1910,12 @@ namespace {
                 moved = false; // the home view follows the knob: only a button ends it
             }
             if (pressed || (moved && now - g_menu.preview_start_ms > 500)) {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
                 if (g_menu.preview_home) {
-                    oledDisplay.endHomePreview();
+                    HOME_DISPLAY.endHomePreview();
                 }
                 else {
-                    oledDisplay.endSaverPreview();
+                    HOME_DISPLAY.endSaverPreview();
                 }
 #endif
                 g_menu.preview_home = false;
@@ -1831,20 +1925,27 @@ namespace {
                 menu_draw();
                 return;
             }
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
             if (!g_menu.preview_home) {
-                oledDisplay.saverPreviewFrame(now);
+                HOME_DISPLAY.saverPreviewFrame(now);
             }
 #endif
             return;
         }
 
         if (g_menu.text_edit) {
-            // Left/right push: move the cursor; forward/backward push: change the character
+            // Left/right push (round LCD: twist, clockwise = right): move the cursor;
+            // forward/backward push: change the character
+#if ROUND_LCD_ENABLED
+            const float x = MENU_TWIST_SIGN * latest_estimated_state[5];
+            const float x_threshold = MENU_TWIST_THRESHOLD;
+#else
             const float x = MENU_EDIT_SIGN * latest_estimated_state[0];
+            const float x_threshold = MENU_EDIT_THRESHOLD;
+#endif
             const float y = -MENU_NAV_SIGN * latest_estimated_state[1]; // positive = backward
             const bool horizontal = fabsf(x) >= fabsf(y);
-            const int8_t step = horizontal ? menu_read_knob(x, MENU_EDIT_THRESHOLD, now) : menu_read_knob(y, MENU_NAV_THRESHOLD, now, true);
+            const int8_t step = horizontal ? menu_read_knob(x, x_threshold, now) : menu_read_knob(y, MENU_NAV_THRESHOLD, now, true);
             if (step || left_click || right_click) {
                 g_menu.last_input_ms = now;
             }
@@ -1937,13 +2038,13 @@ namespace {
             g_menu.last_input_ms = now;
             if (now - g_menu.list_left_since_ms >= 1000) {
                 g_menu.list_left_since_ms = 0;
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
                 if (lp_home) {
-                    oledDisplay.startHomePreview(g_settings.layout);
+                    HOME_DISPLAY.startHomePreview(g_settings.layout);
                 }
                 else {
-                    const uint8_t theme = lp_item >= MENU_THEME_CUBE && lp_item <= MENU_THEME_EYES ? lp_item - MENU_THEME_CUBE : g_settings.saver_theme;
-                    oledDisplay.startSaverPreview(theme);
+                    const uint8_t theme = lp_item >= MENU_THEME_CUBE && lp_item <= MENU_THEME_TESSERACT ? lp_item - MENU_THEME_CUBE : g_settings.saver_theme;
+                    HOME_DISPLAY.startSaverPreview(theme);
                 }
 #endif
                 g_menu.preview = true;
@@ -1959,9 +2060,17 @@ namespace {
             g_menu.list_left_since_ms = 0;
         }
 
-        // List: forward/backward push (forward = up). Editor: left/right push (right = next value).
+        // List: forward/backward push (forward = up). Editor: left/right push (right = next value);
+        // on the round LCD a twist instead (clockwise = next value, like the editor's range arc).
+#if ROUND_LCD_ENABLED
+        const float edit_input = MENU_TWIST_SIGN * latest_estimated_state[5];
+        const float edit_threshold = MENU_TWIST_THRESHOLD;
+#else
+        const float edit_input = MENU_EDIT_SIGN * latest_estimated_state[0];
+        const float edit_threshold = MENU_EDIT_THRESHOLD;
+#endif
         const int8_t step = g_menu.editing
-                                ? menu_read_knob(MENU_EDIT_SIGN * latest_estimated_state[0], MENU_EDIT_THRESHOLD, now, menu_option_count(page_items(g_menu.page, g_menu_tmp_count)[g_menu.cursor]) > 20)
+                                ? menu_read_knob(edit_input, edit_threshold, now, menu_option_count(page_items(g_menu.page, g_menu_tmp_count)[g_menu.cursor]) > 20)
                                 : menu_read_knob(-MENU_NAV_SIGN * latest_estimated_state[1], MENU_NAV_THRESHOLD, now);
         if (step || left_click || right_click) {
             g_menu.last_input_ms = now;
@@ -2050,7 +2159,7 @@ namespace {
                     g_menu.page = to;
                     g_menu.cursor = to == PAGE_THEMES ? g_settings.saver_theme : 0;
                 }
-                else if (item >= MENU_THEME_CUBE && item <= MENU_THEME_EYES) {
+                else if (item >= MENU_THEME_CUBE && item <= MENU_THEME_TESSERACT) {
                     g_settings.saver_theme = item - MENU_THEME_CUBE;
                     save_settings();
                     apply_settings();
@@ -2141,17 +2250,17 @@ void setup()
         if (LittleFS.exists("otacommand.bin")) {
             LittleFS.remove("otacommand.bin");
         }
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         games::begin();
 #endif
     }
     hidController.setOutputGain(output_gain());
 
     apply_settings();
-#if OLED_ENABLED
-    oledDisplay.begin();
+#ifdef HOME_DISPLAY
+    HOME_DISPLAY.begin();
     if (g_settings.boot_animation) {
-        oledDisplay.startBootAnimation();
+        HOME_DISPLAY.startBootAnimation();
     }
 #endif
     wdt::g_caused_reboot = watchdog_enable_caused_reboot();
@@ -2174,9 +2283,9 @@ void loop()
         g_sleep_timer_restart_ms = now; // paused: counts from the beginning once back to normal
     }
 
-    // Update the OLED before the state handlers run, so entering SLEEP sends the
+    // Update the display before the state handlers run, so entering SLEEP sends the
     // display-off command while the clocks are still at full speed.
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
     {
         OledDisplay::Status oled_status = OledDisplay::Status::STARTING;
         switch (current_state) {
@@ -2194,7 +2303,7 @@ void loop()
         if (recovering) {
             oled_status = g_sensor_fault_from_sleep ? OledDisplay::Status::SLEEP : OledDisplay::Status::RUNNING;
         }
-        oledDisplay.setRecovering(recovering); // blinking dot top right (screen on only)
+        HOME_DISPLAY.setRecovering(recovering); // blinking dot top right (screen on only)
         // Host asleep (USB suspended): screen off as well
         if (TinyUSBDevice.suspended()) {
             oled_status = OledDisplay::Status::SLEEP;
@@ -2203,14 +2312,14 @@ void loop()
         if (current_state == StateMachine::State::CALIBRATE_COLLECT) {
             const uint32_t since = now - stateMachine.get_last_state_change_time_ms();
             if (since < CALIBRATION_SETTLE_DELAY_MS) {
-                oledDisplay.drawCalibration(0, static_cast<uint8_t>(since * 100 / CALIBRATION_SETTLE_DELAY_MS), false);
+                HOME_DISPLAY.drawCalibration(0, static_cast<uint8_t>(since * 100 / CALIBRATION_SETTLE_DELAY_MS), false);
             }
             else {
-                oledDisplay.drawCalibration(1, static_cast<uint8_t>(Calibration::get_sample_count() * 100u / CALIBRATION_SAMPLE_COUNT), false);
+                HOME_DISPLAY.drawCalibration(1, static_cast<uint8_t>(Calibration::get_sample_count() * 100u / CALIBRATION_SAMPLE_COUNT), false);
             }
         }
         else if (current_state == StateMachine::State::CALIBRATE_COMPUTE) {
-            oledDisplay.drawCalibration(2, 100, false); // drawn before the (blocking) fit runs below
+            HOME_DISPLAY.drawCalibration(2, 100, false); // drawn before the (blocking) fit runs below
         }
 
         // Calibration outcome: success / failure screen for a few seconds
@@ -2228,18 +2337,18 @@ void loop()
                 case StateMachine::CalibrationResult::TIMEOUT: r = OledDisplay::CalResult::TIMEOUT; break;
                 default: break;
             }
-            oledDisplay.showCalibrationResult(r);
+            HOME_DISPLAY.showCalibrationResult(r);
         }
 
         {
             // Axis bars, same signs as the HID report (y, z, ry, rz flipped)
             const float* e = latest_estimated_state;
             const float axes[6] = {e[0], -e[1], -e[2], e[3], -e[4], -e[5]};
-            oledDisplay.setAxes(axes);
+            HOME_DISPLAY.setAxes(axes);
         }
-        oledDisplay.setPrecision(g_precision_on, g_precision_factor);
+        HOME_DISPLAY.setPrecision(g_precision_on, g_precision_factor);
         g_dbg_oled_status = static_cast<int>(oled_status);
-        oledDisplay.update(oled_status, g_sensitivity_mode, sensitivity_gain(g_sensitivity_mode));
+        HOME_DISPLAY.update(oled_status, g_sensitivity_mode, sensitivity_gain(g_sensitivity_mode));
     }
 #endif
 
@@ -2428,6 +2537,15 @@ void loop()
             const uint32_t since_report_ms = now - hidController.get_last_report_time_ms();
             const uint32_t since_busy_ms = now - g_sleep_timer_restart_ms;
             const uint32_t idle_ms = since_report_ms < since_busy_ms ? since_report_ms : since_busy_ms;
+#ifdef HOME_DISPLAY
+            // lets the stars screensaver speed up to light speed just before sleep
+            if (wake_grace_active || menu_is_open() || RUNNING_STATE_INACTIVITY_TIMEOUT_MS == 0xFFFFFFFFu) {
+                HOME_DISPLAY.setSleepIn(0xFFFFFFFFu);
+            }
+            else {
+                HOME_DISPLAY.setSleepIn(idle_ms < RUNNING_STATE_INACTIVITY_TIMEOUT_MS ? RUNNING_STATE_INACTIVITY_TIMEOUT_MS - idle_ms : 0);
+            }
+#endif
             if (!wake_grace_active && !menu_is_open() && idle_ms > RUNNING_STATE_INACTIVITY_TIMEOUT_MS) {
                 // Transition to SLEEP on inactivity.
                 // We can infer inactivity by checking time last HID report was sent
@@ -2444,8 +2562,8 @@ void loop()
             CoreMailbox::setCore1Sleeping(true);
             const bool host_activity_recent = sleepController.wakeGraceActive(now) || now - hidController.get_last_report_time_ms() <= RUNNING_STATE_INACTIVITY_TIMEOUT_MS;
             const SleepController::Result sleep_result = sleepController.update(now, host_activity_recent, hallController, ledController,
-#if OLED_ENABLED
-                                                                                 oledDisplay.sleepAnimationActive()
+#ifdef HOME_DISPLAY
+                                                                                 HOME_DISPLAY.sleepAnimationActive()
 #else
                                                                                  false
 #endif
@@ -2518,8 +2636,8 @@ void loop()
             menu_request_calibration();
         }
         else if (is_running_state(stateMachine.get_state())) {
-#if OLED_ENABLED
-            if (oledDisplay.present()) {
+#ifdef HOME_DISPLAY
+            if (HOME_DISPLAY.present()) {
                 menu_open(now);
             }
             else
@@ -2680,9 +2798,9 @@ void loop()
                     if (s_click_pending && now - s_click_ms <= PRECISION_DOUBLE_CLICK_MS) {
                         g_precision_on = !g_precision_on;
                         s_click_pending = false;
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
                         const bool uk = lang() == LANG_UK;
-                        oledDisplay.toast(g_precision_on ? (uk ? "Точний режим: увімк." : "Precision on") : (uk ? "Точний режим: вимк." : "Precision off"));
+                        HOME_DISPLAY.toast(g_precision_on ? (uk ? "Точний режим: увімк." : "Precision on") : (uk ? "Точний режим: вимк." : "Precision off"));
 #endif
                     }
                     else {
@@ -2714,9 +2832,9 @@ void loop()
         // 3DxWare repeats this command (e.g. on every application switch): act only on a change,
         // re-applying the settings re-sets the running light and flashed through the screensaver
         if (hidController.consumeLedCommand(leds_on) && leds_on != g_host_leds_on) {
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
             const bool uk = lang() == LANG_UK;
-            oledDisplay.toast(leds_on ? (uk ? "3DxWare: LED увімк." : "3DxWare: LEDs on") : (uk ? "3DxWare: LED вимк." : "3DxWare: LEDs off"));
+            HOME_DISPLAY.toast(leds_on ? (uk ? "3DxWare: LED увімк." : "3DxWare: LEDs on") : (uk ? "3DxWare: LED вимк." : "3DxWare: LEDs off"));
 #endif
             g_host_leds_on = leds_on;
             apply_settings();
@@ -2763,14 +2881,14 @@ void loop()
             }
         }
         usage::update(now, moving);
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         // Once after power-up: remind to calibrate when there is no calibration or its
         // fit was rated poor (limits from a measured normal calibration, see calinfo::rating)
         static bool s_cal_reminder_done = false;
         if (!s_cal_reminder_done && is_running_state(stateMachine.get_state())) {
             s_cal_reminder_done = true;
             if (!stateMachine.has_calibration() || (calinfo::g_valid && calinfo::rating() == 2)) {
-                oledDisplay.toast(lang() == LANG_UK ? "Відкалібруйте мишу" : "Please calibrate", 3000);
+                HOME_DISPLAY.toast(lang() == LANG_UK ? "Відкалібруйте мишу" : "Please calibrate", 3000);
             }
         }
 #endif
@@ -2779,16 +2897,16 @@ void loop()
         if (moving || buttonController.isLeftHeld() || buttonController.isRightHeld()) {
             g_sleep_timer_restart_ms = now;
         }
-#if OLED_ENABLED
+#ifdef HOME_DISPLAY
         if (moving || menu_is_open() || buttonController.isLeftHeld() || buttonController.isRightHeld()) {
-            oledDisplay.noteActivity(now); // keeps the home screen from dimming
+            HOME_DISPLAY.noteActivity(now); // keeps the home screen from dimming
         }
 #endif
     }
 
     // LED controller update (screensaver: LEDs on / breathing / off, menu setting)
-#if OLED_ENABLED
-    ledController.set_saver_led(oledDisplay.screensaverActive() ? g_settings.saver_led : static_cast<uint8_t>(LEDController::SAVER_LED_NORMAL));
+#ifdef HOME_DISPLAY
+    ledController.set_saver_led(HOME_DISPLAY.screensaverActive() ? g_settings.saver_led : static_cast<uint8_t>(LEDController::SAVER_LED_NORMAL));
 #endif
     ledController.update(latest_estimated_state[0], latest_estimated_state[1], latest_estimated_state[2], latest_estimated_state[3], latest_estimated_state[4], latest_estimated_state[5]);
 

@@ -57,7 +57,10 @@ public:
     // Moving animation on the home screen after `timeout_ms` without input (0 = off:
     // the screen only dims after OLED_DIM_AFTER_MS)
     void setScreensaver(uint32_t timeout_ms);
-    enum SaverTheme : uint8_t { SAVER_CUBE, SAVER_STARS, SAVER_RAIN, SAVER_LIFE, SAVER_LISSAJOUS, SAVER_TEXT, SAVER_MATRIX, SAVER_SNOW, SAVER_EYES, SAVER_THEME_COUNT };
+    // Time left until the device goes to sleep (0xFFFFFFFF = not counting down). The stars
+    // screensaver accelerates to light speed during the last SAVER_HYPER_MS.
+    void setSleepIn(uint32_t ms_left);
+    enum SaverTheme : uint8_t { SAVER_CUBE, SAVER_STARS, SAVER_RAIN, SAVER_LIFE, SAVER_LISSAJOUS, SAVER_TEXT, SAVER_MATRIX, SAVER_SNOW, SAVER_EYES, SAVER_TESSERACT, SAVER_THEME_COUNT };
     void setScreensaverTheme(uint8_t theme);
     // Screensaver preview from the menu: full screen, normal brightness, until endSaverPreview()
     void startSaverPreview(uint8_t theme);
@@ -75,7 +78,9 @@ public:
     // helps: optional one-line help per item; shown as a scrolling line in the header
     // after the cursor rested on the item for a moment (the header also shows "n/count").
     // flags: optional per-item MENU_ROW_* bits (grayed out, divider line above the row)
-    enum : uint8_t { MENU_ROW_DISABLED = 1, MENU_ROW_DIVIDER = 2 };
+    // MENU_ROW_SUBMENU: the row opens a submenu / screen (the round display draws an arrow
+    // instead of the ">" value; the OLED keeps showing the value)
+    enum : uint8_t { MENU_ROW_DISABLED = 1, MENU_ROW_DIVIDER = 2, MENU_ROW_SUBMENU = 4, MENU_ROW_CHECKED = 8 };
     void drawMenu(const char* title, const char* const* labels, const char* const* values, uint8_t count, uint8_t cursor, const char* const* helps = nullptr, const uint8_t* flags = nullptr);
     // Text editor: `chars` are UTF-8 characters (len of them), cursor 0..len (len = append slot)
     void drawTextEditor(const char* title, const char* const* chars, uint8_t len, uint8_t max_len, uint8_t cursor, const char* hint);

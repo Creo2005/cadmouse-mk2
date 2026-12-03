@@ -23,6 +23,7 @@ namespace games {
         uint32_t g_over_ms = 0;
         uint32_t g_next_frame_ms = 0;
         bool g_left_latch = false; // left press seen since the last game frame
+        uint32_t g_seq = 0;        // games::seq()
 
         constexpr uint32_t kFrameMs = 33; // ~30 fps (a full frame is ~25 ms of I2C)
         const uint8_t* const kFontText = u8g2_font_6x12_t_cyrillic;
@@ -189,14 +190,29 @@ namespace games {
                 bool alive;
                 uint8_t hurt; // frames of hit flash
                 uint32_t next_attack_ms;
+                uint8_t gib;    // burst frames after death (color renderer only)
+                bool corpse;    // died in this wave
+                float stride;   // distance walked (walk animation)
+                uint8_t attack; // claw swing frames
             };
             Enemy en[kMaxEnemies];
+            // Health packs: lie on random floor cells, +25 health when walked over (not at 100)
+            constexpr int kMaxPacks = 3;
+            constexpr int kPackHeal = 25;
+            struct Pack {
+                float x, y;
+                bool active;
+            };
+            Pack packs[kMaxPacks];
+            int32_t pack_wait_ms; // until the next pack drops; counts only while playing (not paused)
+            uint8_t heal_flash;
             float pxp, pyp, ang;
             int health;
             uint8_t level;
             uint8_t flash;      // muzzle flash frames
             uint8_t hurt_flash; // player hit frames
             uint32_t next_shot_ms;
+            float walk; // distance walked (weapon bob in the color renderer)
             float zbuf[128];
 
             bool wall(float x, float y)
@@ -227,6 +243,8 @@ namespace games {
                 const int count = 3 + level < kMaxEnemies ? 3 + level : kMaxEnemies;
                 for (int i = 0; i < kMaxEnemies; ++i) {
                     en[i].alive = false;
+                    en[i].gib = 0;
+                    en[i].corpse = false;
                 }
                 for (int i = 0; i < count; ++i) {
                     for (int tries = 0; tries < 200; ++tries) {
@@ -239,10 +257,50 @@ namespace games {
                         if ((ex - pxp) * (ex - pxp) + (ey - pyp) * (ey - pyp) < 36.0f) {
                             continue;
                         }
-                        en[i] = {ex, ey, 2, true, 0, 0};
+                        en[i] = {ex, ey, 2, true, 0, 0, 0, false, 0.0f, 0};
                         break;
                     }
                 }
+            }
+
+            // Drops a health pack on a random free floor cell away from the player
+            void spawn_pack()
+            {
+                int slot = -1;
+                for (int i = 0; i < kMaxPacks; ++i) {
+                    if (!packs[i].active) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0) {
+                    return;
+                }
+                for (int tries = 0; tries < 200; ++tries) {
+                    const int cx = static_cast<int>(random(1, MW - 1));
+                    const int cy = static_cast<int>(random(1, MH - 1));
+                    if (kMap[cy][cx] == '#') {
+                        continue;
+                    }
+                    const float x = cx + 0.3f + random(40) / 100.0f, y = cy + 0.3f + random(40) / 100.0f;
+                    if ((x - pxp) * (x - pxp) + (y - pyp) * (y - pyp) < 9.0f) {
+                        continue;
+                    }
+                    bool taken = false;
+                    for (const Pack& p : packs) {
+                        taken |= p.active && static_cast<int>(p.x) == cx && static_cast<int>(p.y) == cy;
+                    }
+                    if (taken) {
+                        continue;
+                    }
+                    packs[slot] = {x, y, true};
+                    return;
+                }
+            }
+
+            void schedule_pack()
+            {
+                pack_wait_ms = 15000 + static_cast<int32_t>(random(15000)); // another one every 15..30 s of play
             }
 
             void reset(uint32_t now)
@@ -258,7 +316,14 @@ namespace games {
                 level = 0;
                 flash = hurt_flash = 0;
                 next_shot_ms = 0;
+                walk = 0.0f;
+                heal_flash = 0;
+                for (Pack& p : packs) {
+                    p.active = false;
+                }
                 spawn_wave();
+                spawn_pack();
+                schedule_pack();
             }
 
             void try_move(float& x, float& y, float dx, float dy, float r)
@@ -276,13 +341,37 @@ namespace games {
                 const float turn = fabsf(in.x) > 0.12f ? in.x : 0.0f;
                 ang += turn * 0.09f;
                 const float mv = fabsf(in.y) > 0.12f ? in.y * 0.085f : 0.0f;
-                try_move(pxp, pyp, cosf(ang) * mv, sinf(ang) * mv, 0.2f);
+                {
+                    const float ox = pxp, oy = pyp;
+                    try_move(pxp, pyp, cosf(ang) * mv, sinf(ang) * mv, 0.2f);
+                    walk += sqrtf((pxp - ox) * (pxp - ox) + (pyp - oy) * (pyp - oy));
+                }
 
                 if (flash) {
                     --flash;
                 }
                 if (hurt_flash) {
                     --hurt_flash;
+                }
+                if (heal_flash) {
+                    --heal_flash;
+                }
+
+                // Health packs: picked up when walked over, unless health is full
+                for (Pack& p : packs) {
+                    if (!p.active || health >= 100) {
+                        continue;
+                    }
+                    if ((p.x - pxp) * (p.x - pxp) + (p.y - pyp) * (p.y - pyp) < 0.45f * 0.45f) {
+                        p.active = false;
+                        health = health + kPackHeal > 100 ? 100 : health + kPackHeal;
+                        heal_flash = 5;
+                    }
+                }
+                pack_wait_ms -= static_cast<int32_t>(kFrameMs); // one game step
+                if (pack_wait_ms <= 0) {
+                    spawn_pack();
+                    schedule_pack();
                 }
 
                 // Shoot: the nearest enemy under the crosshair, in front of the wall
@@ -313,6 +402,8 @@ namespace games {
                         en[hit].hurt = 4;
                         if (--en[hit].hp <= 0) {
                             en[hit].alive = false;
+                            en[hit].gib = 10;
+                            en[hit].corpse = true;
                             g_score += 50 * (level + 1);
                         }
                     }
@@ -323,24 +414,37 @@ namespace games {
                 for (int i = 0; i < kMaxEnemies; ++i) {
                     Enemy& e = en[i];
                     if (!e.alive) {
+                        if (e.gib) {
+                            --e.gib;
+                        }
                         continue;
                     }
                     any = true;
                     if (e.hurt) {
                         --e.hurt;
                     }
+                    if (e.attack) {
+                        --e.attack;
+                    }
                     const float dx = pxp - e.x, dy = pyp - e.y;
                     const float d = sqrtf(dx * dx + dy * dy);
                     if (d < 0.75f) {
                         if (static_cast<int32_t>(now - e.next_attack_ms) >= 0) {
                             e.next_attack_ms = now + 800;
+                            e.attack = 8;
                             health -= 8 + level;
                             hurt_flash = 2;
                         }
                     }
-                    else if (d < 9.0f && line_of_sight(e.x, e.y, pxp, pyp)) {
-                        const float sp = 0.03f + 0.004f * level;
+                    else if (d < 9.0f && e.hurt == 0 && line_of_sight(e.x, e.y, pxp, pyp)) {
+                        // staggers while hit, then rushes the last few steps
+                        float sp = 0.03f + 0.004f * level;
+                        if (d < 2.5f) {
+                            sp *= 1.6f;
+                        }
+                        const float ox = e.x, oy = e.y;
                         try_move(e.x, e.y, dx / d * sp, dy / d * sp, 0.25f);
+                        e.stride += sqrtf((e.x - ox) * (e.x - ox) + (e.y - oy) * (e.y - oy));
                     }
                 }
                 if (health <= 0) {
@@ -432,7 +536,53 @@ namespace games {
                         }
                     }
                 }
-                // Enemies (floating eyes), far to near, hidden behind walls
+                // Health packs: small boxes with a cross on the floor, drawn in distance order
+                // together with the enemies so a nearer enemy covers them
+                auto draw_pack = [&](const Pack& p) {
+                    const float dx = p.x - pxp, dy = p.y - pyp;
+                    const float d = sqrtf(dx * dx + dy * dy);
+                    float diff = atan2f(dy, dx) - ang;
+                    while (diff > PI) {
+                        diff -= 2 * PI;
+                    }
+                    while (diff < -PI) {
+                        diff += 2 * PI;
+                    }
+                    if (fabsf(diff) > kFov * 0.5f || d < 0.2f) {
+                        return;
+                    }
+                    const float pd = d * cosf(diff);
+                    const int sxc = static_cast<int>((diff / kFov + 0.5f) * 128.0f);
+                    if (sxc < 0 || sxc >= 128 || zbuf[sxc] < pd) {
+                        return;
+                    }
+                    int s = static_cast<int>(VH * 0.16f / pd);
+                    s = s < 2 ? 2 : (s > 12 ? 12 : s);
+                    const int floor_y = VH / 2 + static_cast<int>(VH * 0.5f / pd);
+                    const int top = (floor_y < VH ? floor_y : VH - 1) - s;
+                    g->setDrawColor(0);
+                    g->drawBox(sxc - s, top, 2 * s + 1, s + 1);
+                    g->setDrawColor(1);
+                    g->drawFrame(sxc - s, top, 2 * s + 1, s + 1);
+                    if (s >= 3) {
+                        g->drawHLine(sxc - s / 2, top + s / 2, s + 1);
+                        g->drawVLine(sxc, top + 1, s - 1);
+                    }
+                };
+                bool pack_drawn[kMaxPacks];
+                for (int i = 0; i < kMaxPacks; ++i) {
+                    pack_drawn[i] = !packs[i].active;
+                }
+                auto draw_packs_beyond = [&](float d2) { // every pack farther away than d2 (squared)
+                    for (int i = 0; i < kMaxPacks; ++i) {
+                        const float dx = packs[i].x - pxp, dy = packs[i].y - pyp;
+                        if (!pack_drawn[i] && dx * dx + dy * dy >= d2) {
+                            pack_drawn[i] = true;
+                            draw_pack(packs[i]);
+                        }
+                    }
+                };
+                // Enemies (round blobs with an eye on the OLED), far to near, hidden behind walls
                 int order[kMaxEnemies];
                 float dists[kMaxEnemies];
                 int n = 0;
@@ -453,6 +603,7 @@ namespace games {
                     }
                 }
                 for (int k = 0; k < n; ++k) {
+                    draw_packs_beyond(dists[order[k]]);
                     const Enemy& e = en[order[k]];
                     const float dx = e.x - pxp, dy = e.y - pyp;
                     const float d = sqrtf(dx * dx + dy * dy);
@@ -503,6 +654,7 @@ namespace games {
                         g->drawPixel(sxc, cy - r / 4);
                     }
                 }
+                draw_packs_beyond(0.0f); // the nearest ones
                 // Crosshair
                 g->setDrawColor(2);
                 g->drawHLine(60, VH / 2, 3);
@@ -578,6 +730,7 @@ namespace games {
 
         void draw_ready()
         {
+            ++g_seq;
             g->clearBuffer();
             g->setDrawColor(1);
             g->setFontMode(1);
@@ -602,6 +755,7 @@ namespace games {
 
         void draw_pause(uint32_t now)
         {
+            ++g_seq;
             g->clearBuffer();
             draw_game(now);
             dialog(112, 30);
@@ -638,6 +792,47 @@ namespace games {
     uint32_t best(uint8_t id)
     {
         return id < GAME_COUNT ? g_best[id] : 0;
+    }
+
+    uint32_t seq()
+    {
+        return g_seq;
+    }
+
+    void view(View& v)
+    {
+        static_assert(View::kMaxEnemies == maze::kMaxEnemies, "enemy count");
+        switch (g_phase) {
+            case READY: v.phase = View::READY; break;
+            case PLAYING: v.phase = View::PLAYING; break;
+            case PAUSED: v.phase = View::PAUSED; break;
+            default: v.phase = View::OVER; break;
+        }
+        v.lang = g_lang;
+        v.px = maze::pxp;
+        v.py = maze::pyp;
+        v.ang = maze::ang;
+        v.fov = maze::kFov;
+        v.walk = maze::walk;
+        v.health = maze::health;
+        v.level = maze::level;
+        v.score = g_score;
+        v.best = g_best[g_id];
+        v.new_best = g_new_best;
+        v.flash = maze::flash;
+        v.hurt_flash = maze::hurt_flash;
+        v.heal_flash = maze::heal_flash;
+        for (int i = 0; i < View::kMaxEnemies; ++i) {
+            const maze::Enemy& e = maze::en[i];
+            v.en[i] = {e.x, e.y, e.alive, e.hurt, e.gib, e.corpse, e.stride, e.attack};
+        }
+        static_assert(View::kMaxPacks == maze::kMaxPacks, "pack count");
+        for (int i = 0; i < View::kMaxPacks; ++i) {
+            v.packs[i] = {maze::packs[i].x, maze::packs[i].y, maze::packs[i].active};
+        }
+        v.map = maze::kMap;
+        v.map_w = maze::MW;
+        v.map_h = maze::MH;
     }
 
     void start(uint8_t id, uint8_t lang, uint32_t now, U8G2* gfx)
@@ -707,6 +902,7 @@ namespace games {
         const bool left_pressed = g_left_latch;
         g_left_latch = false;
         step_game(now, in, left_pressed);
+        ++g_seq;
 
         g->clearBuffer();
         draw_game(now);

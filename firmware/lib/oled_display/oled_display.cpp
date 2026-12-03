@@ -611,6 +611,27 @@ void OledDisplay::setScreensaver(uint32_t timeout_ms)
     m_saver_timeout_ms = timeout_ms;
 }
 
+namespace {
+    uint32_t g_sleep_at_ms = 0;
+    bool g_sleep_counting = false;
+
+    // 0 = normal .. 1 = light speed: rises over the last SAVER_HYPER_MS before sleep
+    float hyper_factor(uint32_t now)
+    {
+        if (!g_sleep_counting) return 0.0f;
+        const int32_t left = static_cast<int32_t>(g_sleep_at_ms - now);
+        if (left >= static_cast<int32_t>(SAVER_HYPER_MS)) return 0.0f;
+        if (left <= 0) return 1.0f;
+        return 1.0f - static_cast<float>(left) / SAVER_HYPER_MS;
+    }
+} // namespace
+
+void OledDisplay::setSleepIn(uint32_t ms_left)
+{
+    g_sleep_counting = ms_left != 0xFFFFFFFFu;
+    g_sleep_at_ms = millis() + (g_sleep_counting ? ms_left : 0);
+}
+
 void OledDisplay::setScreensaverText(const char* text)
 {
     snprintf(m_saver_text, sizeof(m_saver_text), "%s", text && text[0] ? text : "MK2");
@@ -1392,6 +1413,13 @@ void OledDisplay::renderMenuFrame(uint32_t now)
         g_u8g2.drawUTF8(2, y + 10, g_list.labels[i]);
         if (g_list.values[i][0]) {
             g_u8g2.drawUTF8(120 - g_u8g2.getUTF8Width(g_list.values[i]), y + 10, g_list.values[i]);
+        }
+        if (g_list.flags[i] & OledDisplay::MENU_ROW_CHECKED) {
+            // check mark at the right end of the row (selected option)
+            for (int t = 0; t < 2; ++t) {
+                g_u8g2.drawLine(112, y + 5 + t, 114, y + 7 + t);
+                g_u8g2.drawLine(114, y + 7 + t, 119, y + 2 + t);
+            }
         }
         if (g_list.flags[i] & OledDisplay::MENU_ROW_DIVIDER) {
             // Divider: dotted line at the top edge of the row
@@ -2196,6 +2224,10 @@ namespace {
     // Rain: falling streaks with a splash at the bottom
     constexpr int kDrops = 28;
     float g_drop[kDrops][3]; // x, y, speed
+    // Lightning bolt on the rain screensaver: jagged line from the top (+ one branch)
+    constexpr int kBoltPts = 9;
+    int8_t g_bolt_x[kBoltPts], g_bolt_y[kBoltPts], g_branch_x[4], g_branch_y[4];
+    uint32_t g_bolt_t0 = 0, g_bolt_next = 0;
     // Life: 64 x 32 cells of 2 x 2 px
     constexpr int kLifeW = 64, kLifeH = 32;
     uint8_t g_life[kLifeH][kLifeW];
@@ -2530,14 +2562,21 @@ void OledDisplay::drawSaverFrame(uint32_t now)
     g_u8g2.clearBuffer();
     switch (m_saver_theme) {
         case SAVER_STARS: {
+            // last seconds before sleep: jump to light speed (streaks toward the center)
+            const float hk = hyper_factor(now);
+            const float speed = 0.018f + 0.15f * powf(hk, 2.2f);
             for (int i = 0; i < kStars; ++i) {
                 float* st = g_star[i];
-                st[2] -= 0.018f;
+                st[2] -= speed;
                 const int x = 64 + static_cast<int>(st[0] / st[2] * 48.0f);
                 const int y = 32 + static_cast<int>(st[1] / st[2] * 26.0f);
                 if (st[2] <= 0.02f || x < 0 || x > 127 || y < 0 || y > 63) {
                     star_reset(i, true);
                     continue;
+                }
+                if (hk > 0.05f) {
+                    const float zt = st[2] + speed * 4.0f;
+                    g_u8g2.drawLine(64 + static_cast<int>(st[0] / zt * 48.0f), 32 + static_cast<int>(st[1] / zt * 26.0f), x, y);
                 }
                 g_u8g2.drawPixel(x, y);
                 if (st[2] < 0.3f) { // close: bigger
@@ -2549,6 +2588,41 @@ void OledDisplay::drawSaverFrame(uint32_t now)
             break;
         }
         case SAVER_RAIN: {
+            // random lightning every 8-25 s: on 60 ms, off 70 ms, on again ~300 ms
+            if (g_bolt_next == 0 || now - g_bolt_t0 > 60000u) {
+                g_bolt_next = now + 4000 + random(8000);
+                g_bolt_t0 = now - 1000;
+            }
+            if (static_cast<int32_t>(now - g_bolt_next) >= 0) {
+                g_bolt_t0 = now;
+                g_bolt_next = now + 8000 + random(17000);
+                int x = 20 + random(88);
+                const int y1 = 40 + random(22);
+                for (int i = 0; i < kBoltPts; ++i) {
+                    g_bolt_x[i] = static_cast<int8_t>(x < 1 ? 1 : (x > 126 ? 126 : x));
+                    g_bolt_y[i] = static_cast<int8_t>(i * y1 / (kBoltPts - 1));
+                    x += static_cast<int>(random(11)) - 5;
+                }
+                const int at = 2 + random(3);
+                const int side = random(2) ? 1 : -1;
+                int bx = g_bolt_x[at], by = g_bolt_y[at];
+                for (int i = 0; i < 4; ++i) {
+                    g_branch_x[i] = static_cast<int8_t>(bx < 0 ? 0 : (bx > 127 ? 127 : bx));
+                    g_branch_y[i] = static_cast<int8_t>(by);
+                    bx += side * (2 + static_cast<int>(random(5)));
+                    by += 3 + static_cast<int>(random(3));
+                }
+            }
+            const uint32_t bt = now - g_bolt_t0;
+            if (bt < 60 || (bt >= 130 && bt < 430)) {
+                for (int i = 0; i + 1 < kBoltPts; ++i) {
+                    g_u8g2.drawLine(g_bolt_x[i], g_bolt_y[i], g_bolt_x[i + 1], g_bolt_y[i + 1]);
+                    g_u8g2.drawLine(g_bolt_x[i] + 1, g_bolt_y[i], g_bolt_x[i + 1] + 1, g_bolt_y[i + 1]);
+                }
+                for (int i = 0; i + 1 < 4; ++i) {
+                    g_u8g2.drawLine(g_branch_x[i], g_branch_y[i], g_branch_x[i + 1], g_branch_y[i + 1]);
+                }
+            }
             for (int i = 0; i < kDrops; ++i) {
                 float* d = g_drop[i];
                 d[1] += d[2];
@@ -2721,6 +2795,36 @@ void OledDisplay::drawSaverFrame(uint32_t now)
             }
             eye_draw(38, 32, g_eye_cur, g_eye_cur.lid_l, true, blink);
             eye_draw(90, 32, g_eye_cur, g_eye_cur.lid_r, false, blink);
+            break;
+        }
+        case SAVER_TESSERACT: {
+            // 4D hypercube rotating in the XW and ZW planes, projected 4D -> 3D -> 2D
+            const float c1 = cosf(ts * 0.55f), s1 = sinf(ts * 0.55f);
+            const float c2 = cosf(ts * 0.37f), s2 = sinf(ts * 0.37f);
+            const float c3 = cosf(ts * 0.23f + 0.5f), s3 = sinf(ts * 0.23f + 0.5f);
+            int16_t px[16], py[16];
+            for (int v = 0; v < 16; ++v) {
+                float x = (v & 1) ? 1.0f : -1.0f, y = (v & 2) ? 1.0f : -1.0f;
+                float z = (v & 4) ? 1.0f : -1.0f, w = (v & 8) ? 1.0f : -1.0f;
+                float t = x * c1 - w * s1;
+                w = x * s1 + w * c1;
+                x = t;
+                t = z * c2 - w * s2;
+                w = z * s2 + w * c2;
+                z = t;
+                t = y * c3 - z * s3;
+                z = y * s3 + z * c3;
+                y = t;
+                const float k = 3.5f / (3.5f - w) * 12.5f * (8.0f / (8.0f + z));
+                px[v] = static_cast<int16_t>(lroundf(64.0f + x * k));
+                py[v] = static_cast<int16_t>(lroundf(32.0f + y * k));
+            }
+            for (int a = 0; a < 16; ++a) {
+                for (int bit = 1; bit < 16; bit <<= 1) {
+                    if (a & bit) continue;
+                    g_u8g2.drawLine(px[a], py[a], px[a | bit], py[a | bit]);
+                }
+            }
             break;
         }
         case SAVER_TEXT: {

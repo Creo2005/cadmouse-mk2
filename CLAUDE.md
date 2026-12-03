@@ -13,7 +13,7 @@
   reserved for the Waveshare round LCD: config.h stops with `#error` until the back-end exists, and a
   commented `[env:RP2350_round]` waits in platformio.ini. Envs share `[rp2350_common]` and each sets
   DISPLAY_TYPE once (overriding a base -D gave "redefined" warnings). main.cpp always includes
-  `oled_display.h` / `games.h` (shared enums); only the `oledDisplay` object and its calls are
+  `oled_display.h` (shared enums); only the `oledDisplay` object and its calls are
   `#if OLED_ENABLED`. Build both variants after display-related changes.
 - Build + flash: `~/.platformio/penv/Scripts/pio.exe run -t upload` (env `RP2350`). Upload is
   `upload_protocol = custom` → `tools/serial_update.py`: **firmware update over the USB serial port**
@@ -56,9 +56,8 @@
   PRs by hand, never merge. Already ported: PR #6 (no fixed HID report interval, 1 ms poll) and
   PR #7 (EKF without backward solve) – they fixed the "discrete"/steppy motion.
 - **GitHub**: https://github.com/Creo2005/cadmouse-mk2 (public, CC BY-NC-SA 4.0 from maximweb). Actions
-  (`.github/workflows/build.yml`) builds RP2350, RP2350_nodisplay, RP2040 on every push and runs the
-  unit tests; a `v*` tag publishes a release with the .uf2 files. The round LCD env is commented out
-  there as well. STEP models live in `cad/`.
+  (`.github/workflows/build.yml`) builds RP2350, RP2350_nodisplay, RP2040, RP2350_round on every push and
+  runs the unit tests; a `v*` tag publishes a release with the .uf2 files. STEP models live in `cad/`.
 - **Firmware version** comes from git: `tools/git_version.py` (pre-script) defines `FIRMWARE_VERSION`
   from `git describe` (`MK2-v1.1`, `MK2-v1.1+3` = 3 commits after the tag, `*` = uncommitted edits);
   config.h only has a fallback for builds outside git. Release = push a `vX.Y` tag.
@@ -172,8 +171,9 @@
   usage since calibration. Auto re-zero already existed (`RestOffset`); a separate temperature
   model was not added because RestOffset removes slow drift whenever the knob is at rest.
 - **Factory reset** (Reboot submenu, asks Yes/No): deletes settings, speed, usage, calibration and
-  calinfo (game scores kept), restarts.
-- **Display submenu** (Екран/Display): screen brightness, home view (`OledDisplay::Layout`: bars /
+  calinfo, restarts.
+- **Display submenu** (Екран/Display): screen brightness (10 levels, contrast 26..255 in 10 % steps,
+  minimum 1 = still lit; `UserSettings` v15 maps the old 5 levels to the nearest new one), home view (`OledDisplay::Layout`: bars /
   3D cube mirroring the knob / joystick square + Z bar + rotation dials / minimal big speed % / graph = 3.5 s history of push & tilt
   strength / horizon = attitude indicator / radar / gauges = two dials / equalizer with peak hold),
   Screensaver submenu (`PAGE_SAVER`: Delay, "Підсвітка/LEDs" = LEDs during the screensaver on / breathing / off
@@ -188,7 +188,20 @@
   katakana + digits (`u8g2_font_b10_t_japanese1`, mirrored per cell like in the film, ~24 KB flash; 16 streams (7-16 chars) of 8 x 10 px cells scrolling pixel by pixel, bold head, plain characters (no fading: SSD1306 is 1-bit; a checkerboard and flicker-based fading
   were both tried and rejected by the user as looking like a broken screen), 25 fps at 400 kHz, katakana + Latin + digits + signs – U8g2 has
   no half-width katakana), snow piling up around a Christmas tree (`draw_xmas_tree`: 3 tiers with dark separator lines, blinking ornaments, twinkling star) plus a tiny Santa sleigh with 2 reindeer (`draw_santa`) crossing the sky behind it every 15-45 s (random height and direction), eyes (desk-buddy style: 7 expressions eased between, random change every
-  1.5-5 s with a random glance, random blink every 2.5-6.5 s); selected theme marked "*"; grayed out without a screensaver). With the
+  1.5-5 s with a random glance, random blink every 2.5-6.5 s), tesseract (4D hypercube turning in
+  the XW + ZW planes, 4D -> 3D -> 2D perspective; round: hue by w, depth shading, front glow, 8.6 ms
+  per frame); selected theme marked with a check mark at the right end of the row (`MENU_ROW_CHECKED`,
+  round: `check_mark` at x 184.5 = same margin to the pill's top, bottom and right end; drawn along
+  its path in 260 ms when it moves to another row, the old one erases backwards: `m_chk_*`,
+  `checkLevel`, snaps on another screen; the calibration result check / cross draws the same way,
+  `path2` / `stroke`, 120 ms delay + 420 ms); grayed out without a screensaver).
+  Stars: in the last `SAVER_HYPER_MS` (3 s) before sleep the stars accelerate to light speed (long
+  bright streaks; main.cpp calls `setSleepIn(ms left)` every RUNNING loop, 0xFFFFFFFF = not counting:
+  menu open / sleep never; not in previews). Rain: random lightning bolt every 8-25 s (round: jagged
+  main stroke + 1-2 branches with glow over the sky flash, `bolt_make`; OLED: 2-px line + branch, on
+  60 ms / off 70 ms / on 300 ms). Life on the round display: 60x60 grid, 4 px pitch, AA dots that grow
+  / shrink over ~170 ms, glow on young cells, hue by age + distance from the center, dying cells
+  cool to blue, faint petri-dish dot grid; generation computed in place with two row buffers. With the
   Text theme selected the list shows a divider + "Текст/Text" item: character editor (left/right =
   cursor, forward/back = character, up to 12 chars: Latin, Ukrainian without ґ, digits, basic signs;
   stored as UTF-8 in `UserSettings::saver_text`, default "MK2", drawn with the 10x20 Cyrillic font), screensaver (dimmed, LEDs breathe 0..50% of LED_BRIGHTNESS over 4 s via
@@ -210,12 +223,6 @@
   one-line help (`menu_help()` in main.cpp).
 - **Burn-in protection**: home screen moves by 1 px every `OLED_BURNIN_SHIFT_MS` (3 min, 4
   positions) and dims to 1/8 after `OLED_DIM_AFTER_MS` (60 s) without knob/button input.
-- **Hidden game** (`firmware/lib/games`): only the 3D maze shooter (raycaster) is left, shown as
-  "Doom" (the user set that name in the source). The Games menu and the other games (falling blocks,
-  paper plane, alien attack, snake) were removed on request. Easter egg: on the Info screen hold the
-  left button alone for 1 s; exiting the game returns to Info. Drawn via `OledDisplay::beginCustom()`,
-  ~30 fps; right = pause, right again = exit. Best score in LittleFS `/doom.bin` (migrated once from
-  slot 1 of `/scores.bin` / `/games.bin`, which are then deleted).
 - **Calibration screen**: during CALIBRATE_COLLECT/COMPUTE the OLED shows the stages (hands off /
   collecting with progress bar / computing, `drawCalibration`); the outcome comes from
   `StateMachine::get_last_calibration_result()` + result sequence number and is shown for 4 s
@@ -237,6 +244,13 @@
   - `python tools/render_home_gifs.py <fonts> media` → `media/home_<view>.gif` for all 9 home views
     (own ports of drawHome / drawAxisRow / drawRightView, white single-color panel, scripted knob motion).
     The boot/calibration scripts still use the old two-color render and the old status screen.
+- **Round LCD media** (`media/round/`, used by both READMEs): `python tools/render_round_media.py`
+  compiles `tools/round_sim/sim.cpp` + the real `lib/round_display` code + Arduino_GFX + U8g2 font
+  data with `python -m ziglang c++` (pip `ziglang`; no other C++ compiler on this PC), stubs in
+  `tools/round_sim/stubs` (Arduino, Pico SDK; SPI/DMA feed a GC9A01 emulator: CASET/RASET/RAMWR),
+  virtual millis(), scripted scenes (boot, 9 home views, speed modes, menu -> Display -> Home view
+  editor, calibration, 10 savers via preview) -> GIFs + contact sheets. The user wants screenshots rendered on the PC, not captured from the device.
+  Menu labels in sim.cpp are copied by hand from main.cpp.
 
 ## Backups (`builds/`)
 
@@ -249,7 +263,8 @@
 
 - User chose the **Waveshare 1.28inch LCD Module** (GC9A01, 240x240, SPI; PCB round Ø37.5 with a
   bump, visible Ø32.4, PH2.0 8-pin cable). **Non-touch version** (user won't buy the touch one).
-  STEP model in the repo root: `Waveshare 1.28in Round Display-No Glass.stp` (no cover glass).
+  Its STEP model is now only inside `cad/CAD Mouse MK2.step` (`Waveshare 1.28in Round Display`; the
+  separate no-glass .stp from the repo root was removed).
   Measured from it (PCB bottom = z 0): PCB Ø37.5, 1.27 thick, bump to r 20.6 (y-) ; LCD panel on top
   Ø35.7, z 1.27-2.52 (active Ø32.4 at z 2.45); back side: JST PH 8-pin SMD right-angle connector
   x -9.9..10.2, y 3.4..11.7, 5.4 mm deep (z -5.39); 4 brass inserts at ~(±13, ±9) 2.56 deep; other
@@ -292,8 +307,101 @@
 - Wiring (back pads, hardware SPI1): D17 SCK, D15 MOSI, D18 CS, D16 DC, D14 RST, D13 BL (PWM),
   3V3, GND; all current pins stay. D11/D12 stay free (I2C0, e.g. accelerometer). The display moves
   with the knob: keep its 7-8 wires slack so the spring isn't stiffened.
-- Firmware: U8g2 is monochrome; plan is a second, color back-end (LovyanGFX / TFT_eSPI) and porting
-  screens step by step, home view first.
+- **Wired and verified 2026-12-02** with `firmware/src/lcd_test.cpp` (temporary: raw Pico SDK SPI1
+  at 40 MHz, Waveshare init sequence, MADCTL 0x08, inversion on; runs at boot + `#LCDTEST` serial
+  command = color fills + orientation pattern). Colors correct, not mirrored, image top is opposite
+  the FPC tab – matches the mount, no rotation needed. Remove the test once the real back-end exists.
+- **Round LCD build (2026-12-02):** `pio run -e RP2350_round` (DISPLAY_TYPE 2, `ROUND_LCD_ENABLED`),
+  full UI incl. settings menu. `RoundDisplay` (firmware/lib/round_display) has the same public API
+  as `OledDisplay`; main.cpp drives either via `HOME_DISPLAY` (all former `#if OLED_ENABLED`
+  blocks are `#ifdef HOME_DISPLAY`). Files: `round_gfx.*` = band canvas + AA shapes (`ring`,
+  `arc_round`, `capsule`, 0 deg = up, clockwise) + text, read its FRAME MODEL comment;
+  `round_display.cpp` = GC9A01 driver (DMA, 16-bit SPI1 `ROUND_LCD_SPI_HZ` 50 MHz), frame
+  pipeline (6 bands of 240x40, one band rendered per update(), render must be a pure function
+  of state, animation state advances once per frame in startFrame / step()), views: wheel menu
+  (selected row in a fixed pill, help text wraps below after 1.2 s, scroll arc on the right
+  rim; rows flagged `MENU_ROW_SUBMENU` by main.cpp get a "->" arrow at x 191 instead of the ">"
+  value, long labels shift left to clear it; the OLED ignores the flag), editor (270 deg range arc + knob, curved twist arrows `twist_arrow` instead of < > (18 deg arcs at r 93, also in the text editor where
+  a twist moves the cursor; at the first / last value the arrow fades to kAccentDim over `kArrowFadeMs`
+  220 ms, `m_arrow[]` eased in startFrame, step capped at 34 ms because idle screens draw no frames; the range arc glides to a new value, `m_arc_t`, exponential ease `kArcEaseMs` 70); values change with a knob twist on the round build:
+  `MENU_TWIST_SIGN` -1 = clockwise next, `MENU_TWIST_THRESHOLD`; direction not verified on the device), text editor, info (4 centered label/value entries),
+  Center (round plot + Z arc), messages (drawn synchronously), calibration, boot animation
+  (X/Y/Z rings + cube-in-cube), menu open/close and sleep/wake as an iris (`set_clip_radius`)
+  or, Display -> "Ефект сну/Sleep effect" = CRT TV (`UserSettings::power_anim` v16, round build only,
+  `setPowerAnimation`): `captureCrt` renders the current screen into `g_static`, `composeCrt` squashes it
+  vertically toward phosphor white, then a glowing line, then a fading dot (reverse on wake); the
+  backlight stays on during the effect and goes off at its end; not checked on the device;
+  menu screen changes slide horizontally (300 ms, accelerate-decelerate; deeper = from the right,
+  back to a visited screen = from the left: `noteScreen` keeps a stack of view+title keys,
+  `composeSweep` shifts rows; the old screen is the last full menu frame captured into `g_static`,
+  which invalidates the home static cache). A radial clock-hand sweep was tried and rejected;
+  menu title is drawn last so scrolled rows never cover it;
+  `round_home.cpp` = the 9 home layouts as round designs; `round_saver.cpp` = the 10 screensaver
+  themes (shared 8 KB state block; Life is the largest, 7.4 KB). Arduino_GFX 1.6.9 is only the drawing/font engine.
+  Text is anti-aliased: `round_fonts.cpp` (generated by `python tools/gen_round_fonts.py
+  <u8g2_fonts.c> [preview.png]`, ~130 KB) holds 4-bit smooth twins of the U8g2 fonts, rendered
+  from DejaVu Sans (matplotlib's copy) with the cap height matched and logisoso narrowed to its
+  width; `rgfx::text()` swaps them in by font pointer (Matrix katakana stays U8g2).
+  Backlight PWM GPIO17 (gamma, fades; dims after `OLED_DIM_AFTER_MS`, 35 % during the saver).
+  **Speed (2026-12-03):** the round env runs the CPU at 240 MHz (`board_build.f_cpu`, core voltage
+  unchanged; flash stays at clk_sys/4). The SDK then leaves clk_peri on 48 MHz, so
+  `PowerManager::begin()` puts it back on clk_sys / 2 = 120 MHz before any peripheral starts ->
+  LCD SPI 60 MHz (at 150 MHz only 37.5 MHz was possible; `ROUND_LCD_SPI_HZ` is an upper limit).
+  `ROUND_LCD_MAX_FPS` 60. Bands whose pixels hash the same as on the panel are not sent again.
+  Hot drawing functions are `__not_in_flash_func` (XIP cache misses made rendering ~25 % slower
+  in the live loop). Arcs: solid inside filled directly, edge distances instead of atan2.
+  Serial: `#STATE` adds a `#LCD fps=... render_avg=...` line, `#LCDBENCH` redraws for 3 s (read
+  #STATE during it), `#LCDPROF` renders every home view / saver off-screen and prints the time per
+  band and in ring/line/text. Measured: bars view 25 -> 44 fps (limit now = render ~1.8 ms per band
+  + ~1.7 ms of sensor work per loop); Lissajous saver is the slowest view (~18 ms per frame).
+  **Static layer cache:** `g_static` (full 240x240 frame, 115 KB RAM) holds the static parts of
+  the bars / minimal / joystick / radar / gauges home views; `round_home::render(..., layer)` draws
+  LAYER_STATIC once per look (`static_sig`: layout, mode, level animation, %, precision, language),
+  then each frame copies the band and draws only LAYER_DYNAMIC on top (`RoundDisplay::renderHome`;
+  not used under an iris or the menu transition). Anything the moving parts must cover is drawn in
+  the dynamic layer (e.g. the rim ticks). `#LCDPROF` checks cached vs full redraw (`diff=0`).
+  Bars: 7.7 -> 2.2 ms per frame, 53 fps; the rest of the loop (sensor reads ~1.7 ms, one band
+  per loop pass) is now the limit. Cube / graph / horizon / equalizer are not split yet.
+  **Snow saver tree (2026-12-03):** half the old size (~90 px, star y 139, trunk 208-226), a fir
+  of 6 drooping jagged tiers with per-pixel needle shading (`tree_static_render`), snow clumps,
+  baubles, twinkling garland lights (`tree_light`, cheap per-pixel glow) and a five-point star.
+  The static body is cached in `g_tree_cache` (70x84 px, 11.8 KB; per-band bits, never built
+  under an iris clip -> `rgfx::clip_radius()`); sky stars are kept out of that rectangle.
+  Ground is a flat snowfield (top `kGroundY` 221, the user found the old circle-following bank
+  looked like a pit); fresh snow piles only up to 6 px, melts above kW*3. Snowbank columns are
+  written straight into the band buffer. Santa's sleigh + 2 reindeer (same ~58x20 px size as
+  the old 2-px pixel art) are AA capsules drawn into a sprite (`santa_build`, rebuilt in
+  snow_step while visible, ~3000 pixel evaluations; gallop with 2-segment legs, 0.6 s cycle,
+  Rudolph's red nose in front), `santa_render` only blends it in, mirrored for leftward flight. Frame 2.4 ms, worst band 0.77 ms (was ~5 ms / frame).
+  `#LCDPROF` also prints `bands_max=` (worst time of each band).
+  Not yet checked on the device: look of every screen, axis directions of the home views,
+  per-band render times (target < 1.5 ms).
+  **Theme + wallpaper (2026-12-03):** Display -> "Тема/Theme" (dark / light) and "Шпалери/Wallpaper"
+  (none + 10 abstract designs: Aurora, Sunset, Ocean, Nebula, Pastel, Lava, Forest, Ripples, Silk,
+  Prism), `UserSettings` v17 `ui_theme` / `wallpaper`, round build only, applied live while editing
+  (the editor's background is the preview). `round_gfx` palette (`kBlack`, `kWhite`, ...) is now
+  runtime: `rgfx::set_style(theme, wallpaper)` swaps the palette (names = dark roles: in light
+  kBlack is the light background, kWhite the dark text) and builds the wallpaper on a 61x61 RGB888
+  grid (`round_wallpaper.cpp`, procedural, dark theme x0.42, light 0.62 + 0.38 c); `begin_band`
+  fills bands from it (bilinear + 4x4 Bayer dither, `wallpaper_row`). `scale()` fades toward kBlack
+  = background / wallpaper average. `set_plain(true)` (dark palette on black) for screensavers,
+  saver preview, boot and the other full-screen views (`renderBand`). Home static cache key includes `style_sig()`. Designs
+  must stay soft (the 4 px grid turns sharp edges into steps - Ocean crests had to be softened).
+  Not measured on the device: band fill cost of the wallpaper (~10k px per band).
+  Menu pill over a wallpaper = liquid glass (`rgfx::glass_pill`): frosted 5-tap blur of the
+  wallpaper, lens bend near the rim (up to 11 px), tint (dark: slate 30 %, light: white 42 %), gloss
+  on the upper half, specular rim from the top left + softer glow bottom right, AA edge, dithered.
+  Built once per style + geometry into a box cache, then copied each frame (only the shape's span);
+  must be drawn straight onto the background. Without a wallpaper: solid kPanel pill (`fill_pill`).
+  Two cache slots (`GlassCache`): 0 = menu pill (200x50, 20 KB), 1 = toast (box up to 170x170,
+  57 KB). Toasts are pills over the center sized to the text (r 24, or r 30 with two wrapped lines;
+  keep toast texts short - no more than 2 lines), glass over a wallpaper, else solid with an accent
+  rim; the home screen fades toward the background behind a toast (`renderToast`). Sim scene
+  `check_glass_toast`.
+  README gallery: `media/round/wallpapers.png` / `wallpapers_light.png` (sim scenes `wallpapers`,
+  `wallpapers_light`, frame i*10+8) and `wallpaper_editor.gif`.
+  **User rule: all round-display UI must be round-friendly** (arcs, rings, centered text, round
+  badges) – no rectangular panels or square layouts inside the circle.
 
 ## Ideas parked by the user ("maybe later")
 

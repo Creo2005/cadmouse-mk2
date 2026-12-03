@@ -42,10 +42,9 @@ jobs:
           - env: RP2040
             name: RP2040 + OLED 128x64
             file: cadmouse-RP2040-oled.uf2
-          # Waveshare 1.28" round LCD (GC9A01): enable when [env:RP2350_round] exists in platformio.ini
-          # - env: RP2350_round
-          #   name: RP2350 + round LCD 1.28"
-          #   file: cadmouse-RP2350-round.uf2
+          - env: RP2350_round
+            name: RP2350 + round LCD 1.28"
+            file: cadmouse-RP2350-round.uf2
     steps:
       - uses: actions/checkout@v7
         with:

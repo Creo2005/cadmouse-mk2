@@ -135,7 +135,9 @@ extern float g_rt_rotation_gain;
 //   DISPLAY_NONE        no display: speed mode shown by LED blinks, holding both buttons
 //                       (~1 s) arms a recalibration that starts on release; no settings menu
 //   DISPLAY_OLED_12864  128x64 I2C OLED (SSD1306/SH1106) with the settings menu (default)
-//   DISPLAY_ROUND_GC9A01 Waveshare 1.28" round 240x240 color LCD (GC9A01, SPI1) - planned
+//   DISPLAY_ROUND_GC9A01 Waveshare 1.28" round 240x240 color LCD (GC9A01, SPI1): home view,
+//                       calibration and status screens; no settings menu yet (buttons as
+//                       with DISPLAY_NONE)
 // =============================================================================
 #define DISPLAY_NONE 0
 #define DISPLAY_OLED_12864 1
@@ -143,11 +145,21 @@ extern float g_rt_rotation_gain;
 #ifndef DISPLAY_TYPE
 #define DISPLAY_TYPE DISPLAY_OLED_12864
 #endif
-#if DISPLAY_TYPE == DISPLAY_ROUND_GC9A01
-#error "DISPLAY_TYPE DISPLAY_ROUND_GC9A01 (Waveshare 1.28in round LCD) is not implemented yet"
-#elif DISPLAY_TYPE != DISPLAY_NONE && DISPLAY_TYPE != DISPLAY_OLED_12864
+#if DISPLAY_TYPE != DISPLAY_NONE && DISPLAY_TYPE != DISPLAY_OLED_12864 && DISPLAY_TYPE != DISPLAY_ROUND_GC9A01
 #error "Unknown DISPLAY_TYPE"
 #endif
+#if DISPLAY_TYPE == DISPLAY_ROUND_GC9A01 && !defined(BOARD_RP2350)
+#error "The round LCD is wired to the XIAO RP2350 back pads"
+#endif
+
+// Round LCD on SPI1 (XIAO RP2350 back pads): D17 SCK (GPIO10), D15 MOSI (GPIO11),
+// D18 CS (GPIO9), D16 DC (GPIO12), D14 RST (GPIO16), D13 backlight PWM (GPIO17).
+// Image top = the side opposite the flex tab (verified), so no rotation is needed.
+#define ROUND_LCD_ENABLED (DISPLAY_TYPE == DISPLAY_ROUND_GC9A01)
+#define ROUND_LCD_SPI_HZ 62500000      // highest rate <= this: clk_peri/2 = 60 MHz at 240 MHz CPU; 37.5 MHz verified with flying wires
+#define ROUND_LCD_BRIGHTNESS 200       // backlight 0..255
+#define ROUND_LCD_DIM_BRIGHTNESS 25    // after OLED_DIM_AFTER_MS without input
+#define ROUND_LCD_MAX_FPS 60
 
 // 128x64 I2C OLED on its own bus (I2C0): SDA = D6 (GPIO0), SCL = D7 (GPIO1),
 // VCC = 3V3. Auto-detected at 0x3C/0x3D; with this build the firmware still runs without it
@@ -163,6 +175,7 @@ extern float g_rt_rotation_gain;
 // and the screen dims after a while without touching the knob or buttons
 #define OLED_BURNIN_SHIFT_MS 180000
 #define OLED_DIM_AFTER_MS 60000
+#define SAVER_HYPER_MS 3000 // stars screensaver: accelerates to light speed this long before sleep
 #define OLED_DIM_DIVISOR 8
 #define OLED_PIN_SDA D6
 #define OLED_PIN_SCL D7
@@ -180,6 +193,9 @@ extern float g_rt_rotation_gain;
 #define MENU_NAV_RELEASE 0.15f      // push must return below this before the next step
 #define MENU_EDIT_SIGN 1.0f         // set to -1.0f if left/right push changes values the wrong way
 #define MENU_EDIT_THRESHOLD 0.35f   // normalized left/right push needed for one step
+// Round LCD: the value editor is turned with a twist of the knob instead of a left/right push
+#define MENU_TWIST_SIGN -1.0f       // clockwise (seen from above) = next value; set to 1.0f if reversed
+#define MENU_TWIST_THRESHOLD 0.35f  // normalized twist needed for one step
 #define MENU_NAV_REPEAT_DELAY_MS 450
 #define MENU_NAV_REPEAT_MS 180
 

@@ -108,6 +108,18 @@ void setOutputLevel(uint8_t pin, uint8_t level)
 
 void begin()
 {
+#ifdef BOARD_RP2350
+    // An overclocked build (board_build.f_cpu, e.g. RP2350_round) leaves clk_peri on the 48 MHz USB
+    // PLL (the SDK's set_sys_clock_khz does that). Put it back on clk_sys, divided down to <= 150 MHz,
+    // before any peripheral (I2C, SPI) computes its baud rate. 240 MHz -> 120 MHz -> LCD SPI 60 MHz.
+    {
+        const uint32_t sys = clock_get_hz(clk_sys);
+        const uint32_t div = (sys + 150000000u - 1u) / 150000000u;
+        if (clock_get_hz(clk_peri) != sys / div) {
+            clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS, sys, sys / div);
+        }
+    }
+#endif
 #ifdef BOARD_RP2040
     setOutputLevel(NEOPIXEL_POWER, LOW); // Active high
     setOutputLevel(PIN_NEOPIXEL, LOW);
