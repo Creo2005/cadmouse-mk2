@@ -1171,7 +1171,10 @@ void RoundDisplay::startFrame(uint32_t now)
     // Static layer cache: plain home screen only (no iris, no menu transition on top)
     m_fstatic_sig = 0;
     if (m_fview == VIEW_HOME && !m_fsaver && m_ftrans == TRANS_NONE && m_fclip >= 200.0f && m_status == Status::RUNNING) {
-        m_fstatic_sig = (round_home::static_sig(m_layout, g_home_in, now) ^ rgfx::style_sig()) | 1u;
+        // 0 (no static layer: cube, graph, horizon, equalizer) must stay 0, else the whole first
+        // frame would be frozen into the cache and the moving parts drawn over it twice
+        const uint32_t s = round_home::static_sig(m_layout, g_home_in, now);
+        if (s) m_fstatic_sig = (s ^ rgfx::style_sig()) | 1u;
     }
     m_home_sig = home_sig(static_cast<uint8_t>(m_status), m_mode, m_layout, m_language, m_precision, m_recovering, g_home_in.dot,
                           static_cast<int32_t>(m_toast_until_ms - now) > 0, m_toast_text, g_home_in.pct);
