@@ -58,9 +58,18 @@
 - **GitHub**: https://github.com/Creo2005/cadmouse-mk2 (public, CC BY-NC-SA 4.0 from maximweb). Actions
   (`.github/workflows/build.yml`) builds RP2350, RP2350_nodisplay, RP2040, RP2350_round on every push and
   runs the unit tests; a `v*` tag publishes a release with the .uf2 files. STEP models live in `cad/`.
-- **Firmware version** comes from git: `tools/git_version.py` (pre-script) defines `FIRMWARE_VERSION`
-  from `git describe` (`MK2-v1.1`, `MK2-v1.1+3` = 3 commits after the tag, `*` = uncommitted edits);
-  config.h only has a fallback for builds outside git. Release = push a `vX.Y` tag.
+- **Firmware version** comes from git + Conventional Commits (`tools/versioning.py`, used by the
+  `tools/git_version.py` pre-script): release tag -> `MK2-v1.2.0`; otherwise the next version from
+  the commits since the last tag + `-dev.N` (`MK2-v1.2.0-dev.3`); `*` = uncommitted edits. Bump: `!` /
+  `BREAKING CHANGE` major, `feat` minor, anything else patch. Old tags `v1.0` / `v1.1` = x.y.0.
+  config.h only has a fallback for builds outside git.
+- **Releases / changelog**: `python tools/release.py next | changelog | notes <tag> | release [--push]`.
+  `release` regenerates `CHANGELOG.md`, commits `chore(release): vX.Y.Z` (left out of the changelog),
+  makes an annotated tag; pushing the tag lets CI build and publish the release with
+  `release.py notes` as the body. Commit messages must stay Conventional (others land in "Other changes").
+- **This folder is a git checkout** of github.com/Creo2005/cadmouse-mk2 (`main`, since 2026-12-03).
+  Repo-local identity `Creo2005 <Creo2005@users.noreply.github.com>` (matches the history; keeps the
+  personal email out of the public repo).
 - **Unit tests** (`pio test -e native`, `firmware/test/test_filter`): dipole model (all axes react,
   analytic translation Jacobian vs central difference), EKF converges to a static pose from the
   model's own readings (error ~1e-6 mm), NaN readings rejected, normalization deadzone/range. Built

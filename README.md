@@ -33,7 +33,7 @@ The 128x64 OLED version:
 - Core 1 sleeps between sensor samples instead of spinning; the OLED bus runs at 1 MHz (shorter stalls of the main loop).
 - **Unit tests** of the dipole model, Kalman filter and normalization run on every push.
 
-Detailed engineering notes: [`CLAUDE.md`](CLAUDE.md). The original maximweb documentation
+Changes per version: [`CHANGELOG.md`](CHANGELOG.md). Detailed engineering notes: [`CLAUDE.md`](CLAUDE.md). The original maximweb documentation
 (dipole model, EKF, LED codes, tuning guide): [`firmware/README.md`](firmware/README.md).
 
 ## Round display
@@ -194,9 +194,23 @@ pip install ziglang pillow         # C++ compiler (Zig's clang) + image library
 python tools/render_round_media.py
 ```
 
-**Version and releases.** The version is taken from the git tag: a build of tag `v1.1` shows `MK2-v1.1`,
-three commits later `MK2-v1.1+3`, with uncommitted changes a `*` is added (Info screen, boot animation,
-`#PING`). To publish a release, push a tag: `git tag v1.1 && git push origin v1.1`.
+**Version and releases.** Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
+(`feat: ...`, `fix: ...`, `feat!: ...` for breaking changes), and the version comes from them
+(see [`CHANGELOG.md`](CHANGELOG.md)):
+
+- a build of release tag `v1.2.0` shows `MK2-v1.2.0` (Info screen, boot animation, `#PING`);
+- between releases the build shows the *next* version worked out from the commits since the last tag,
+  e.g. `MK2-v1.2.0-dev.3` (3 commits, at least one `feat`); uncommitted changes add a `*`;
+- `feat` raises the minor number, `fix` and everything else the patch number, `!` / `BREAKING CHANGE` the major one.
+
+```sh
+python tools/release.py next              # next version and the commits it is based on
+python tools/release.py changelog         # rewrite CHANGELOG.md (new commits under "Unreleased")
+python tools/release.py release --push    # CHANGELOG.md + "chore(release): vX.Y.Z" commit + tag, pushed
+```
+
+Pushing the tag makes GitHub Actions build all variants and publish the release with the `.uf2` files and
+that version's changelog as the release notes.
 
 ## License and credits
 
