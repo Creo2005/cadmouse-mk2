@@ -534,6 +534,17 @@ int main(int argc, char** argv)
         run(3000);
     }
     end_scene();
+    // Toast sliding in and out (overshoot), over a wallpaper and on plain black
+    scene("check_toast_slide");
+    {
+        g_lcd.setStyle(0, 4);
+        g_lcd.toast("Precision on", 1000);
+        run(1600);
+        g_lcd.setStyle(0, 0);
+        g_lcd.toast("3DxWare: LEDs off", 1000);
+        run(1600);
+    }
+    end_scene();
     scene("check_light");
     g_lcd.setStyle(1, 0);
     kDispValues[1] = "Light";

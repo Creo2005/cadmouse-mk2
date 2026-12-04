@@ -94,7 +94,8 @@ namespace rgfx {
     // solid pill in `solid`.
     // slot: 0 = menu pill (box up to 200 x 50), 1 = round badge (up to 170 x 170); each slot keeps
     // its own cache. A disc is a pill with x0 == x1. Returns true if glass was drawn.
-    bool glass_pill(float x0, float x1, float cy, float r, uint16_t solid, int slot = 0);
+    // dy: drawn that far lower without rebuilding the glass (for sliding it in and out).
+    bool glass_pill(float x0, float x1, float cy, float r, uint16_t solid, int slot = 0, int dy = 0);
     // round_wallpaper.cpp: color of design `id` (1..10) at u, v = -1..1 (v down), 0..1 each
     void wallpaper_color(uint8_t id, float u, float v, float& r, float& g, float& b);
 

@@ -365,10 +365,10 @@ namespace rgfx {
         }
     } // namespace
 
-    bool glass_pill(float x0, float x1, float cy, float r, uint16_t solid, int slot)
+    bool glass_pill(float x0, float x1, float cy, float r, uint16_t solid, int slot, int dy)
     {
         if (!(g_wp_on && !g_plain)) {
-            fill_pill(x0, x1, cy, r, solid, 1.0f);
+            fill_pill(x0, x1, cy + dy, r, solid, 1.0f);
             return false;
         }
         GlassCache& gc = g_glass_cache[slot ? 1 : 0];
@@ -377,7 +377,7 @@ namespace rgfx {
         const int bw = min(kW, static_cast<int>(ceilf(x1 + r + 1.0f))) - bx;
         const int bh = min(kH, static_cast<int>(ceilf(cy + r + 1.0f))) - by;
         if (bw <= 0 || bh <= 0 || bw > gc.max_w || bh > gc.max_h) {
-            fill_pill(x0, x1, cy, r, solid, 0.62f);
+            fill_pill(x0, x1, cy + dy, r, solid, 0.62f);
             return false;
         }
         uint32_t sig = style_sig() ^ static_cast<uint32_t>(x0 * 7 + x1 * 131 + cy * 1031 + r * 8191);
@@ -390,14 +390,14 @@ namespace rgfx {
             glass_build(gc, x0, x1, cy, r);
             gc.sig = sig;
         }
-        const int ys = max(g_cv.y0(), gc.y), ye = min(g_cv.y1(), gc.y + gc.h);
+        const int ys = max(g_cv.y0(), gc.y + dy), ye = min(g_cv.y1(), gc.y + dy + gc.h);
         const bool clip = g_clip_r < 200.0f;
         for (int y = ys; y < ye; ++y) {
-            const uint16_t* src = gc.buf + (y - gc.y) * gc.w;
+            const uint16_t* src = gc.buf + (y - dy - gc.y) * gc.w;
             uint16_t* dst = g_cv.row(y) + gc.x;
             // the box corners outside the shape are plain background: copy only the shape's span
-            const float dy = y + 0.5f - cy;
-            const float h2 = (r + 1.0f) * (r + 1.0f) - dy * dy;
+            const float ry = y - dy + 0.5f - cy;
+            const float h2 = (r + 1.0f) * (r + 1.0f) - ry * ry;
             if (h2 <= 0.0f) continue;
             const float hw = sqrtf(h2);
             const int i0 = max(0, static_cast<int>(floorf(x0 - hw)) - gc.x);

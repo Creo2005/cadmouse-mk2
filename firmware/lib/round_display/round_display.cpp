@@ -42,6 +42,16 @@ namespace {
     constexpr float kArcEaseMs = 70.0f;    // editor range arc: time constant of its glide to a new value
     constexpr uint32_t kMenuMoveMs = 140;  // list wheel scroll
     constexpr uint32_t kHelpDelayMs = 1200;
+    constexpr uint32_t kToastInMs = 420, kToastOutMs = 300; // toast slides up from below / back down
+    constexpr float kToastTension = 2.0f;                    // overshoot of the slide (Android's default)
+    constexpr float kToastTravel = 150.0f;                   // px below the rest position = off screen
+
+    // Overshoot interpolator: 0 -> past 1 -> settles at 1 (t = 0..1)
+    float overshoot(float t)
+    {
+        t -= 1.0f;
+        return t * t * ((kToastTension + 1.0f) * t + kToastTension) + 1.0f;
+    }
     constexpr uint32_t kBootMs = 3300;
     constexpr int kMaxItems = 16;
     constexpr int kMaxInfo = 24;
@@ -257,7 +267,8 @@ namespace {
     // ------------------------------------------------------------------ drawing helpers
 
     // Word-wrapped, centered text fitted to the circle; returns the number of lines drawn
-    int wrap_c(const uint8_t* font, const char* s, int base, int line_h, int max_lines, uint16_t c, float margin = 10.0f)
+    // dy: drawn that much lower but wrapped as at `base` (a sliding text keeps its line breaks)
+    int wrap_c(const uint8_t* font, const char* s, int base, int line_h, int max_lines, uint16_t c, float margin = 10.0f, int dy = 0)
     {
         char line[120];
         const char* p = s;
@@ -284,7 +295,7 @@ namespace {
             const size_t len = static_cast<size_t>(end - p);
             memcpy(line, p, len);
             line[len] = 0;
-            text_c(font, line, 120, base + n * line_h, c, 20);
+            text_c(font, line, 120, base + n * line_h + dy, c, 20);
             ++n;
             p = end;
             while (*p == ' ') ++p;
@@ -553,8 +564,41 @@ void RoundDisplay::setScreensaverText(const char* text)
 void RoundDisplay::toast(const char* text, uint32_t duration_ms)
 {
     if (!m_present) return;
+    const uint32_t now = millis();
+    // A toast that is fully up just changes its text; otherwise it slides in from the bottom
+    float level;
+    const bool up = toastLevel(now, level) && now - m_toast_start_ms >= kToastInMs &&
+                    static_cast<int32_t>(m_toast_until_ms - now) > 0;
+    if (!up) m_toast_start_ms = now;
     copy_text(m_toast_text, sizeof(m_toast_text), text);
-    m_toast_until_ms = millis() + duration_ms;
+    m_toast_until_ms = now + duration_ms;
+}
+
+// Slide position of the toast: 1 = at rest, 0 = off screen below (overshoots past 1 on the way in,
+// lifts a little before dropping on the way out). False when no toast is on screen.
+bool RoundDisplay::toastLevel(uint32_t now, float& level) const
+{
+    const int32_t left = static_cast<int32_t>(m_toast_until_ms - now);
+    if (left <= -static_cast<int32_t>(kToastOutMs)) {
+        level = 0.0f;
+        return false;
+    }
+    if (left <= 0) {
+        // exit = the entry curve played backwards (anticipate)
+        level = overshoot(1.0f - static_cast<float>(-left) / kToastOutMs);
+        return true;
+    }
+    const uint32_t in = now - m_toast_start_ms;
+    level = in >= kToastInMs ? 1.0f : overshoot(static_cast<float>(in) / kToastInMs);
+    return true;
+}
+
+// The toast is sliding (frames needed even when nothing else on the home screen changes)
+bool RoundDisplay::toastMoving(uint32_t now) const
+{
+    float level;
+    if (!toastLevel(now, level)) return false;
+    return now - m_toast_start_ms < kToastInMs + 40 || static_cast<int32_t>(m_toast_until_ms - now) <= 0;
 }
 
 // =============================================================================
@@ -1008,7 +1052,8 @@ bool RoundDisplay::homeChanged(uint32_t now)
         if (fabsf(m_axes[i] - m_drawn_axes[i]) > 0.004f) return true;
     }
     const uint16_t pct = static_cast<uint16_t>(lroundf(m_gain * (m_precision ? m_precision_factor : 1.0f) / SENSITIVITY_PERCENT_REF * 100.0f));
-    const bool toast = static_cast<int32_t>(m_toast_until_ms - now) > 0;
+    float level;
+    const bool toast = toastLevel(now, level);
     return home_sig(static_cast<uint8_t>(m_status), m_mode, m_layout, m_language, m_precision, m_recovering, m_recovering && (now / 400) % 2 == 0, toast, m_toast_text, pct) != m_home_sig;
 }
 
@@ -1037,7 +1082,7 @@ bool RoundDisplay::needsFrame(uint32_t now)
         case VIEW_CAL: return g_cal.stage == 2;
         case VIEW_HOME:
             if (m_status == Status::STARTING || m_status == Status::SENSOR_ERROR) return true; // spinner
-            return homeChanged(now) || m_fhome_anim;
+            return homeChanged(now) || m_fhome_anim || toastMoving(now);
         default: return false;
     }
 }
@@ -1169,6 +1214,7 @@ void RoundDisplay::startFrame(uint32_t now)
         m_fhome_anim = false;
     }
     // Static layer cache: plain home screen only (no iris, no menu transition on top)
+    m_ftoast_on = toastLevel(now, m_ftoast);
     m_fstatic_sig = 0;
     if (m_fview == VIEW_HOME && !m_fsaver && m_ftrans == TRANS_NONE && m_fclip >= 200.0f && m_status == Status::RUNNING) {
         // 0 (no static layer: cube, graph, horizon, equalizer) must stay 0, else the whole first
@@ -1177,7 +1223,7 @@ void RoundDisplay::startFrame(uint32_t now)
         if (s) m_fstatic_sig = (s ^ rgfx::style_sig()) | 1u;
     }
     m_home_sig = home_sig(static_cast<uint8_t>(m_status), m_mode, m_layout, m_language, m_precision, m_recovering, g_home_in.dot,
-                          static_cast<int32_t>(m_toast_until_ms - now) > 0, m_toast_text, g_home_in.pct);
+                          m_ftoast_on, m_toast_text, g_home_in.pct);
     g_help_drawn = m_fview == VIEW_LIST && g_list.helps[g_list.cursor][0] && now - g_list.cursor_ms >= kHelpDelayMs;
     m_next_band = 0;
     m_ready_band = -1;
@@ -1626,18 +1672,22 @@ void RoundDisplay::renderBase()
 
 void RoundDisplay::renderToast()
 {
-    if (static_cast<int32_t>(m_toast_until_ms - m_fnow) <= 0) return;
-    // The home screen fades behind it (the background / wallpaper stays), so nothing peeks out
-    {
+    if (!m_ftoast_on) return;
+    // The home screen fades behind it (the background / wallpaper stays), so nothing peeks out;
+    // the fade follows the slide
+    const uint32_t fade = static_cast<uint32_t>(lroundf(28.0f * fminf(1.0f, fmaxf(0.0f, m_ftoast))));
+    if (fade) {
         uint16_t* const buf = band_buffer();
         uint16_t bg[kW];
         for (int y = band_y0(); y < band_y1(); ++y) {
             background_row(y, bg);
             uint16_t* row = buf + (y - band_y0()) * kW;
-            for (int x = 0; x < kW; ++x) row[x] = blend(row[x], bg[x], 28);
+            for (int x = 0; x < kW; ++x) row[x] = blend(row[x], bg[x], fade);
         }
     }
-    if (!band_hits(80, 160)) return;
+    // slides up from below the screen with an overshoot (m_ftoast, set in startFrame)
+    const int dy = static_cast<int>(lroundf((1.0f - m_ftoast) * kToastTravel));
+    if (!band_hits(80 + dy, 160 + dy)) return;
     // Pill over the center sized to the text (one line, or two in a taller pill): liquid glass over
     // a wallpaper (cache slot 1, box <= 170 px wide), else solid with an accent rim
     const uint8_t* const font = u8g2_font_9x15_t_cyrillic;
@@ -1647,10 +1697,11 @@ void RoundDisplay::renderToast()
     // Straight half-length in 12 px steps, so similar texts (e.g. "... on" / "... off") share one
     // cached glass box instead of rebuilding it; 59 keeps the box (2 hw + 2 r + 2) within 170 px
     const float hw = two ? 54.0f : fminf(59.0f, ceilf(fmaxf(0.0f, w * 0.5f - 8.0f) / 12.0f) * 12.0f);
-    if (!wallpaper_shown()) fill_pill(kCx - hw, kCx + hw, kCy, r + 2.0f, kAccent, 1.0f);
-    glass_pill(kCx - hw, kCx + hw, kCy, r, kPanel, 1);
-    if (!two) text_c(font, m_toast_text, 120, 126, kWhite, 14);
-    else wrap_c(font, m_toast_text, 117, 18, 2, kWhite, 46);
+    // the glass is built at the rest position and moved as it is (no rebuild per frame)
+    if (!wallpaper_shown()) fill_pill(kCx - hw, kCx + hw, kCy + dy, r + 2.0f, kAccent, 1.0f);
+    glass_pill(kCx - hw, kCx + hw, kCy, r, kPanel, 1, dy);
+    if (!two) text_c(font, m_toast_text, 120, 126 + dy, kWhite, 14);
+    else wrap_c(font, m_toast_text, 117, 18, 2, kWhite, 46, dy);
 }
 
 // Settings list as a wheel: the selected row sits in a fixed pill in the middle, the

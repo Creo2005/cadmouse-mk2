@@ -114,6 +114,8 @@ private:
     void renderBase();
     void renderHome();
     void renderToast();
+    bool toastLevel(uint32_t now, float& level) const;
+    bool toastMoving(uint32_t now) const;
     void renderList();
     void renderEditor();
     void renderText();
@@ -179,6 +181,9 @@ private:
     // Toast
     char m_toast_text[48] = {0};
     uint32_t m_toast_until_ms = 0;
+    uint32_t m_toast_start_ms = 0;
+    float m_ftoast = 0.0f;    // frame: toast slide position (1 = at rest, 0 = below the screen)
+    bool m_ftoast_on = false; // frame: a toast is on screen
     bool m_toast_shown = false;
 
     // Screensaver
