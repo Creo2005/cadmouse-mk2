@@ -116,7 +116,11 @@
 ## Features added in this rework
 
 - **3DxWare host commands** (`HID_HOST_COMMANDS_ENABLED`): LED output report ID 4 ("LEDs Active")
-  and vendor feature reports 5..19; "LEDs Active" and "Calibrate" from 3DxWare work. The 3DxWare
+  and vendor feature reports 5..19; "LEDs Active" and "Calibrate" from 3DxWare work. Logged with
+  `#HOSTLOG` (last 48 SET/GET transfers): 3DxWare's "Calibrate" sends no command of its own, it only
+  blinks the LED (report 4 toggled every 250 ms for ~4 s, then 01). main.cpp applies / toasts an LED
+  state only after it is steady for 800 ms, and 4 toggles within 2.5 s start the device's own
+  calibration (CALIBRATE_COLLECT, at most once per 20 s). The 3DxWare
   speed/reverse sliders are driver-side only (stored on the PC under
   `%APPDATA%\3Dconnexion\3DxWare\Cfg`); the device cannot read or write them.
 - **Buttons**: single presses are held back 60 ms (`BUTTON_CHORD_WINDOW_MS`) to detect both-button

@@ -140,8 +140,34 @@ namespace {
     volatile uint8_t s_get_id = 0;
     volatile uint8_t s_get_type = 0;
 
+    // Ring of the last host transfers for #HOSTLOG (what 3DxWare sends, e.g. for "Calibrate")
+    struct HostLogEntry {
+        uint32_t ms;
+        uint8_t get; // 0 = SET, 1 = GET
+        uint8_t id, type, len;
+        uint8_t data[8];
+    };
+    constexpr uint8_t kHostLogSize = 48;
+    HostLogEntry s_host_log[kHostLogSize];
+    volatile uint32_t s_host_log_n = 0; // entries written in total
+
+    void host_log(bool get, uint8_t id, uint8_t type, uint8_t const* data, uint16_t len)
+    {
+        HostLogEntry& e = s_host_log[s_host_log_n % kHostLogSize];
+        e.ms = millis();
+        e.get = get ? 1 : 0;
+        e.id = id;
+        e.type = type;
+        e.len = static_cast<uint8_t>(len > 8 ? 8 : len);
+        for (uint8_t i = 0; i < 8; ++i) {
+            e.data[i] = data && i < e.len ? data[i] : 0;
+        }
+        s_host_log_n = s_host_log_n + 1;
+    }
+
     void on_set_report(uint8_t report_id, hid_report_type_t report_type, uint8_t const* buffer, uint16_t bufsize)
     {
+        host_log(false, report_id, static_cast<uint8_t>(report_type), buffer, bufsize);
         // Log the raw transfer as received (ID as passed by TinyUSB + raw bytes)
         s_cmd_id = report_id;
         s_cmd_type = static_cast<uint8_t>(report_type);
@@ -175,6 +201,7 @@ namespace {
 
     uint16_t on_get_report(uint8_t report_id, hid_report_type_t report_type, uint8_t* buffer, uint16_t reqlen)
     {
+        host_log(true, report_id, static_cast<uint8_t>(report_type), nullptr, reqlen);
         s_get_id = report_id;
         s_get_type = static_cast<uint8_t>(report_type);
         s_get_pending = true;
@@ -264,6 +291,28 @@ bool HIDController::consumeLedCommand(bool& leds_on)
 #else
     (void)leds_on;
     return false;
+#endif
+}
+
+void HIDController::printHostLog(Print& out)
+{
+#if HID_HOST_COMMANDS_ENABLED
+    const uint32_t n = s_host_log_n;
+    const uint32_t first = n > kHostLogSize ? n - kHostLogSize : 0;
+    out.printf("#HOSTLOG %lu transfers, now=%lu ms\r\n", static_cast<unsigned long>(n), static_cast<unsigned long>(millis()));
+    for (uint32_t k = first; k < n; ++k) {
+        const HostLogEntry& e = s_host_log[k % kHostLogSize];
+        out.printf("%8lu %s id=%u type=%u len=%u", static_cast<unsigned long>(e.ms), e.get ? "GET" : "SET", e.id, e.type, e.len);
+        if (!e.get) {
+            out.print(" data=");
+            for (uint8_t i = 0; i < e.len; ++i) {
+                out.printf("%02X ", e.data[i]);
+            }
+        }
+        out.print("\r\n");
+    }
+#else
+    out.print("#HOSTLOG host commands disabled\r\n");
 #endif
 }
 

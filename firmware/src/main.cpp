@@ -1243,6 +1243,9 @@ namespace {
                         Serial.printf("%s\r\n", lcd);
 #endif
                     }
+                    else if (strcasecmp(cmd, "HOSTLOG") == 0) {
+                        hidController.printHostLog(Serial);
+                    }
                     else if (strcasecmp(cmd, "FILES") == 0) {
                         // Diagnostics: stored files and filesystem usage
                         FSInfo info;
@@ -1275,7 +1278,7 @@ namespace {
                     }
 #endif
                     else {
-                        Serial.print("#? unknown command. Commands: STATE, FILES, PING, SENSOROFF, LCDTEST\r\n");
+                        Serial.print("#? unknown command. Commands: STATE, FILES, PING, HOSTLOG, SENSOROFF, LCDTEST\r\n");
                     }
                 }
                 else if (g_len < sizeof(g_line) - 1) {
@@ -2828,15 +2831,49 @@ void loop()
 #if HID_HOST_COMMANDS_ENABLED
     // Commands from 3DxWare
     {
+        // LED report (ID 4). 3DxWare repeats it (e.g. on every application switch) and blinks the
+        // LED by toggling it fast while its "Calibrate" runs. So a new state is only applied (and
+        // toasted) once it has been steady for kLedSettleMs, and a burst of toggles starts the
+        // device's own calibration instead.
+        constexpr uint32_t kLedSettleMs = 800;
+        constexpr uint32_t kLedBurstWindowMs = 2500;
+        constexpr uint8_t kLedBurstFlips = 4;
+        static bool s_led_req = true;
+        static uint32_t s_led_req_ms = 0;
+        static uint32_t s_led_burst_ms = 0;
+        static uint8_t s_led_flips = 0;
+        static uint32_t s_host_cal_ms = 0;
         bool leds_on = true;
-        // 3DxWare repeats this command (e.g. on every application switch): act only on a change,
-        // re-applying the settings re-sets the running light and flashed through the screensaver
-        if (hidController.consumeLedCommand(leds_on) && leds_on != g_host_leds_on) {
+        if (hidController.consumeLedCommand(leds_on)) {
+            if (leds_on != s_led_req) {
+                if (now - s_led_burst_ms > kLedBurstWindowMs) {
+                    s_led_burst_ms = now;
+                    s_led_flips = 0;
+                }
+                if (s_led_flips < 255) {
+                    ++s_led_flips;
+                }
+                if (s_led_flips == kLedBurstFlips && !menu_is_open() && is_running_state(stateMachine.get_state()) &&
+                    (s_host_cal_ms == 0 || now - s_host_cal_ms > 20000)) { // one calibration per click
+                    s_host_cal_ms = now ? now : 1;
+                    for (int i = 0; i < 12; ++i) {
+                        latest_estimated_state[i] = 0.0f;
+                    }
+                    stateMachine.enter_CALIBRATE_COLLECT();
+                }
+                s_led_req = leds_on;
+            }
+            s_led_req_ms = now;
+        }
+        const bool blinking = s_led_flips >= 2 && now - s_led_burst_ms <= kLedBurstWindowMs;
+        // act only on a real change: re-applying the settings re-sets the running light and
+        // flashed through the screensaver
+        if (s_led_req != g_host_leds_on && !blinking && now - s_led_req_ms >= kLedSettleMs) {
 #ifdef HOME_DISPLAY
             const bool uk = lang() == LANG_UK;
-            HOME_DISPLAY.toast(leds_on ? (uk ? "3DxWare: LED увімк." : "3DxWare: LEDs on") : (uk ? "3DxWare: LED вимк." : "3DxWare: LEDs off"));
+            HOME_DISPLAY.toast(s_led_req ? (uk ? "3DxWare: LED увімк." : "3DxWare: LEDs on") : (uk ? "3DxWare: LED вимк." : "3DxWare: LEDs off"));
 #endif
-            g_host_leds_on = leds_on;
+            g_host_leds_on = s_led_req;
             apply_settings();
         }
         uint8_t cmd_id = 0;

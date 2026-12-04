@@ -36,6 +36,8 @@ public:
     bool consumeHostCommand(uint8_t& report_id, uint8_t& report_type, uint8_t data[8], uint8_t& len);
     // Last GET_REPORT request (for logging).
     bool consumeHostGet(uint8_t& report_id, uint8_t& report_type);
+    // Last host SET / GET reports with their time (serial #HOSTLOG), oldest first
+    void printHostLog(Print& out);
 
 private:
     Adafruit_USBD_HID m_hid;
