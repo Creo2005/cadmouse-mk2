@@ -84,6 +84,8 @@ extern float g_rt_rotation_gain;
 
 #define SLEEP_SAMPLE_INTERVAL_MS 100      // Poll sensors and buttons at 10 Hz while waiting for motion
 #define SLEEP_WAKE_THRESHOLD 5.0f         // > 0; per-axis field change required to resume normal processing
+#define SLEEP_WAKE_CONFIRM_SAMPLES 3      // >= 1; samples in a row over the threshold (one corrupted sample must not wake)
+#define SLEEP_CONFIRM_INTERVAL_MS 50      // Sample spacing while confirming; long enough for a new low-power measurement
 #define SLEEP_BASELINE_ALPHA 0.02f        // 0..1; baseline adaptation rate while idle
 #define SLEEP_WAKE_GRACE_MS 1000          // Grace period preventing immediate sleep after wake
 #define SLEEP_SENSOR_ERROR_TIMEOUT_MS 500 // Timeout adapted to the lower sensor update rate

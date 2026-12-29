@@ -6,6 +6,7 @@
 #include "dipole_model.h"
 #include "extended_kalman_filter.h"
 #include "normalization.h"
+#include "wake_detector.h"
 
 // Runtime settings normally defined in main.cpp (config.h macros point to them)
 uint8_t g_rt_led_brightness = LED_BRIGHTNESS_DEFAULT;
@@ -169,6 +170,42 @@ static void test_normalization_deadzone_and_range()
     }
 }
 
+static bool feed(WakeDetector& d, int axis, float value, int count)
+{
+    bool wake = false;
+    for (int n = 0; n < count; ++n) {
+        float s[9] = {10, -20, 30, 10, -20, 30, 10, -20, 30};
+        s[axis] += value;
+        wake = d.add(s) || wake;
+    }
+    return wake;
+}
+
+// Corrupted samples (also a corrupted first one) don't wake the mouse, a held push does
+static void test_wake_detector()
+{
+    WakeDetector d(5.0f, 0.02f, 3);
+    TEST_ASSERT_FALSE(feed(d, 0, 0, 10));
+    for (int n = 0; n < 9; ++n) {
+        TEST_ASSERT_FALSE(feed(d, n, 200.0f, 2)); // two bad samples in a row
+        TEST_ASSERT_TRUE(d.confirming());
+        TEST_ASSERT_FALSE(feed(d, n, 0, 5));
+        TEST_ASSERT_FALSE(d.confirming());
+    }
+    TEST_ASSERT_EQUAL_UINT32(9, d.rejected());
+    for (int n = 0; n < 9; ++n) {
+        TEST_ASSERT_FALSE(feed(d, n, -200.0f, 1)); // different axis every time
+    }
+    TEST_ASSERT_FALSE(feed(d, 0, 0, 5));
+    TEST_ASSERT_FALSE(feed(d, 4, 4.0f, 1)); // below the threshold
+    TEST_ASSERT_TRUE(feed(d, 4, -8.0f, 3)); // real motion: third sample
+
+    d.reset();
+    TEST_ASSERT_FALSE(feed(d, 2, 300.0f, 1)); // corrupted baseline sample
+    TEST_ASSERT_FALSE(feed(d, 2, 0, 50));
+    TEST_ASSERT_TRUE(feed(d, 2, 8.0f, 3));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -177,5 +214,6 @@ int main()
     RUN_TEST(test_ekf_converges_to_static_pose);
     RUN_TEST(test_ekf_rejects_nan_readings);
     RUN_TEST(test_normalization_deadzone_and_range);
+    RUN_TEST(test_wake_detector);
     return UNITY_END();
 }

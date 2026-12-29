@@ -1237,6 +1237,11 @@ namespace {
                         Serial.printf("#STATE %s sensors=%u heap=%d uptime=%lus fault=%lu shown=%d oled=%d wdt_reboot=%d\r\n", stateMachine.get_state_name().c_str(),
                                       static_cast<unsigned>(st), rp2040.getFreeHeap(), static_cast<unsigned long>(millis() / 1000),
                                       static_cast<unsigned long>(g_sensor_fault_since_ms), g_sensor_fault_shown ? 1 : 0, g_dbg_oled_status, wdt::g_caused_reboot ? 1 : 0);
+                        // Sleep: wake-ups and their last cause, glitches ignored, last deviation (x100) and its axis (0..8)
+                        const WakeDetector& wd = sleepController.detector();
+                        Serial.printf("#SLEEP wakes=%lu last=%s rejected=%lu delta=%ld axis=%u\r\n", static_cast<unsigned long>(sleepController.wakeCount()),
+                                      sleepController.wakeCount() == 0 ? "none" : (sleepController.lastWakeByMotion() ? "motion" : "button"),
+                                      static_cast<unsigned long>(wd.rejected()), lroundf(wd.lastDelta() * 100.0f), static_cast<unsigned>(wd.lastAxis()));
 #if ROUND_LCD_ENABLED
                         char lcd[200];
                         roundDisplay.stats(lcd, sizeof(lcd));
@@ -2563,8 +2568,9 @@ void loop()
 
         case StateMachine::State::SLEEP: {
             CoreMailbox::setCore1Sleeping(true);
-            const bool host_activity_recent = sleepController.wakeGraceActive(now) || now - hidController.get_last_report_time_ms() <= RUNNING_STATE_INACTIVITY_TIMEOUT_MS;
-            const SleepController::Result sleep_result = sleepController.update(now, host_activity_recent, hallController, ledController,
+            // Only the knob or a button wakes the mouse, never a HID report or the USB host
+            const bool button_active = g_hid_buttons != 0 || buttonController.isLeftHeld() || buttonController.isRightHeld();
+            const SleepController::Result sleep_result = sleepController.update(now, button_active, hallController, ledController,
 #ifdef HOME_DISPLAY
                                                                                  HOME_DISPLAY.sleepAnimationActive()
 #else
@@ -2953,7 +2959,7 @@ void loop()
 
     // Delay next iteration if sleeping
     if (PowerManager::sleepActive()) {
-        delay(SLEEP_SAMPLE_INTERVAL_MS);
+        delay(sleepController.pollIntervalMs());
     }
 }
 

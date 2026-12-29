@@ -7,7 +7,7 @@
 #include "led_controller.h"
 #include "power_manager.h"
 
-SleepController::Result SleepController::update(uint32_t now_ms, bool host_activity_recent, HallSensorController& hall_controller, LEDController& led_controller, bool hold_awake)
+SleepController::Result SleepController::update(uint32_t now_ms, bool button_active, HallSensorController& hall_controller, LEDController& led_controller, bool hold_awake)
 {
     hall_controller.enterLowPowerMode();
     if (hall_controller.isInLowPowerMode() && !led_controller.is_fading() && !hold_awake) {
@@ -16,38 +16,19 @@ SleepController::Result SleepController::update(uint32_t now_ms, bool host_activ
 
     if (!m_session_initialized) {
         m_session_initialized = true;
-        m_baseline_valid = false;
+        m_detector.reset();
         m_last_sensor_success_time_ms = now_ms;
     }
 
     bool motion_detected = false;
-    if (PowerManager::sleepActive() || now_ms - m_last_sensor_success_time_ms >= SLEEP_SAMPLE_INTERVAL_MS) {
+    if (PowerManager::sleepActive() || now_ms - m_last_sensor_success_time_ms >= pollIntervalMs()) {
         float raw_sensor_data[9];
         const uint8_t sensor_status = hall_controller.read(raw_sensor_data);
 
         if (sensor_status == HALL_STATUS_OK) {
             m_last_sensor_success_time_ms = now_ms;
 
-            if (!m_baseline_valid) {
-                for (int index = 0; index < 9; ++index) {
-                    m_sensor_baseline[index] = raw_sensor_data[index];
-                }
-                m_baseline_valid = true;
-            }
-            else {
-                for (int index = 0; index < 9; ++index) {
-                    if (fabsf(raw_sensor_data[index] - m_sensor_baseline[index]) >= SLEEP_WAKE_THRESHOLD) {
-                        motion_detected = true;
-                        break;
-                    }
-                }
-
-                if (!motion_detected) {
-                    for (int index = 0; index < 9; ++index) {
-                        m_sensor_baseline[index] += SLEEP_BASELINE_ALPHA * (raw_sensor_data[index] - m_sensor_baseline[index]);
-                    }
-                }
-            }
+            motion_detected = m_detector.add(raw_sensor_data);
         }
     }
 
@@ -56,10 +37,12 @@ SleepController::Result SleepController::update(uint32_t now_ms, bool host_activ
         return Result::SENSOR_TIMEOUT;
     }
 
-    if (!motion_detected && !host_activity_recent) {
+    if (!motion_detected && !button_active) {
         return Result::WAITING;
     }
 
+    ++m_wake_count;
+    m_last_wake_by_motion = motion_detected;
     PowerManager::exitSleep();
     hall_controller.enterFastMode();
     m_last_wake_time_ms = now_ms;
@@ -75,5 +58,10 @@ bool SleepController::wakeGraceActive(uint32_t now_ms) const
 void SleepController::resetSession()
 {
     m_session_initialized = false;
-    m_baseline_valid = false;
+    m_detector.reset();
+}
+
+uint32_t SleepController::pollIntervalMs() const
+{
+    return m_detector.confirming() ? SLEEP_CONFIRM_INTERVAL_MS : SLEEP_SAMPLE_INTERVAL_MS;
 }

@@ -79,6 +79,12 @@
   `WATCHDOG_CORE1_STALL_MS`, or is sleeping / has nothing to do). Paused around the calibration fit,
   the serial firmware update (re-armed in `fail()`) and the menu reboot. `#STATE` prints
   `wdt_reboot=1` after a watchdog reset (`watchdog_enable_caused_reboot()`, not set by rp2040.reboot()).
+- **Wake from sleep** (`lib/filter/wake_detector.h`, used by `SleepController`): the same sensor axis must be
+  >= `SLEEP_WAKE_THRESHOLD` off the baseline in `SLEEP_WAKE_CONFIRM_SAMPLES` (3) samples in a row (50 ms apart
+  once the first one is seen), the baseline needs 3 agreeing samples too. Before, one corrupted sample
+  woke the mouse. Buttons wake by their physical state; HID reports no longer count (a pending one sent on
+  USB resume could wake it). `#STATE` prints `#SLEEP wakes= last=motion|button rejected= delta= (x100) axis=`:
+  check it if the mouse still wakes by itself. The cause was found in the code, not caught on the device.
 - **Core 1 waits with WFE** (`CoreMailbox::waitForWork()`) instead of spinning when there is no new
   sample; `publishRaw`, `setCore1Sleeping` and `requestFilterReset` send SEV.
 - **OLED bus**: `OledDisplay` uses its own U8g2 byte callback on `g_oled_wire` (RP2350: Wire = i2c0;
