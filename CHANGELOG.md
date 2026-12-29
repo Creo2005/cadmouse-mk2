@@ -4,6 +4,17 @@ All notable changes, generated from the [Conventional Commits](https://www.conve
 messages by `python tools/release.py changelog`. Versions follow [Semantic Versioning](https://semver.org/):
 `feat` = minor, `fix` and the rest = patch, `!` / `BREAKING CHANGE` = major.
 
+## v1.2.1 - 2026-12-29
+
+### Bug fixes
+
+- stop the mouse from waking up by itself ([6958a01](https://github.com/Creo2005/cadmouse-mk2/commit/6958a01f8566904fe43304ca5a7ddfd88b7fe3c7))
+  - a wake-up needs the same sensor axis off its baseline in 3 samples in a row; one corrupted sample was enough before
+  - the sleep baseline is taken from 3 agreeing samples
+  - only the knob and the buttons wake the mouse, a HID report sent during sleep no longer does
+  - #STATE prints the wake-up count, the last cause and the ignored glitches
+  - unit test for the wake detector
+
 ## v1.2.0 - 2026-12-04
 
 ### Features
